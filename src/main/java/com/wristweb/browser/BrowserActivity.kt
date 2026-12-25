@@ -116,7 +116,7 @@ class BrowserActivity : Activity() {
             if (on) {
                 failed = false
                 pageTitle = ""
-                frame.showMessage(null)
+                frame.onPageStarted()
             } else {
                 address = page.url
                 // 网页没有标题时也记一条
@@ -124,6 +124,7 @@ class BrowserActivity : Activity() {
             }
             showTitle()
         }
+        page.onShown = frame::onPageShown
         page.onProgress = {
             progress = it
             showTitle()
@@ -143,7 +144,7 @@ class BrowserActivity : Activity() {
             // 内核崩溃或内存不够时窗口已经关了，刷新时重新开一个
             if (!page.session.isOpen) page.close()
             showTitle()
-            frame.showMessage("$reason\n\n可以在菜单里刷新重试")
+            frame.showError("$reason\n\n可以在菜单里刷新重试")
         }
         page.session.promptDelegate = Prompts(this)
         page.open()
@@ -164,10 +165,7 @@ class BrowserActivity : Activity() {
         frame?.title?.text = if (loading) "$progress%\n$name" else name
     }
 
-    private fun reload() {
-        frame?.showMessage(null)
-        open(address)
-    }
+    private fun reload() = open(address)
 
     private fun closePage() {
         page?.close()

@@ -36,7 +36,7 @@ class PageActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         frame = WebFrame(this)
-        frame.title.text = request.title.ifEmpty { "正在打开…" }
+        frame.title.text = request.title
         backButton = pill("关闭", Colors.SURFACE, Color.WHITE) { onBackPressed() }
         frame.buttons.addView(backButton)
         frame.buttons.addView(pill("完成", Colors.ACCENT, Color.BLACK) { complete() })
@@ -45,8 +45,9 @@ class PageActivity : Activity() {
         val page = Page(this, request.source, background = false)
         this.page = page
         page.onTitle = { if (it.isNotBlank()) frame.title.text = it }
-        page.onLoading = { if (it) frame.showMessage(null) }
-        page.onError = frame::showMessage
+        page.onLoading = { if (it) frame.onPageStarted() }
+        page.onShown = frame::onPageShown
+        page.onError = frame::showError
         page.onFullScreen = frame::setFullScreen
         page.onBackState = {
             canGoBack = it

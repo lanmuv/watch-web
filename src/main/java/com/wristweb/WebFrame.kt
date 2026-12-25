@@ -40,7 +40,6 @@ internal class WebFrame(context: Context) : FrameLayout(context) {
         gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
         setBackgroundColor(Color.BLACK)
-        visibility = GONE
     }
     val title = TextView(context).apply {
         textSize = 12f
@@ -56,12 +55,32 @@ internal class WebFrame(context: Context) : FrameLayout(context) {
         for (content in listOf(web, message)) addView(content, LayoutParams(-1, -1).apply { setMargins(side, bar, side, bar) })
         addView(title, LayoutParams((screen.widthPixels * 0.5f).toInt(), bar, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         addView(buttons, LayoutParams(-1, bar, Gravity.BOTTOM))
+        showOpening()
     }
 
-    /** 盖在网页上的说明，null 表示去掉 */
-    fun showMessage(text: String?) {
-        message.text = text
-        message.visibility = if (text == null) GONE else VISIBLE
+    private var failed = false
+
+    /** 内核冷启动要好几秒，这时没有画面，不说明会像坏了 */
+    private fun showOpening() {
+        failed = false
+        message.text = "正在打开…"
+        message.visibility = VISIBLE
+    }
+
+    /** 盖住网页，直到重新加载 */
+    fun showError(reason: String) {
+        failed = true
+        message.text = reason
+        message.visibility = VISIBLE
+    }
+
+    fun onPageStarted() {
+        // 从正常的网页跳走时，新网页画出来之前留着原来的画面
+        if (failed) showOpening()
+    }
+
+    fun onPageShown() {
+        if (!failed) message.visibility = GONE
     }
 
     /** 视频全屏时让网页占满屏幕 */

@@ -45,6 +45,8 @@ internal class Page(context: Context, private val source: PageSource, private va
     /** 返回 true 表示拦下这次跳转 */
     var onNavigate: ((url: String) -> Boolean)? = null
     var onLoading: ((Boolean) -> Unit)? = null
+    /** 网页画出了内容，或者加载完了 */
+    var onShown: (() -> Unit)? = null
     /** 0 到 100 */
     var onProgress: ((Int) -> Unit)? = null
     var onBackState: ((Boolean) -> Unit)? = null
@@ -100,6 +102,7 @@ internal class Page(context: Context, private val source: PageSource, private va
                 // 窗口刚打开时会先加载一次空白页，不算
                 if (closed || !started) return
                 onLoading?.invoke(false)
+                onShown?.invoke()
                 onStop?.invoke(url)
             }
         }
@@ -145,6 +148,10 @@ internal class Page(context: Context, private val source: PageSource, private va
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 onTitle?.invoke(title.orEmpty())
+            }
+
+            override fun onFirstContentfulPaint(session: GeckoSession) {
+                if (!closed && started) onShown?.invoke()
             }
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
