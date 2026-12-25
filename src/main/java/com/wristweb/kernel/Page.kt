@@ -54,6 +54,9 @@ internal class Page(context: Context, private val source: PageSource, private va
     /** 网页发出的每个请求地址，打开前设置，只对 [Profile.SCRIPTED] 有效 */
     var onRequest: ((url: String) -> Unit)? = null
     private val onReplaceFailed = { loadData(source.html.orEmpty()) }
+    private val onRefused = { url: String -> if (url == navigating) onError?.invoke(BLOCKED) }
+    /** 正在前往的网址 */
+    private var navigating = ""
 
     var url = source.url
         private set
@@ -122,6 +125,7 @@ internal class Page(context: Context, private val source: PageSource, private va
 
             override fun onLoadRequest(session: GeckoSession, load: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> {
                 if (load.isRedirect) redirected = true
+                navigating = load.uri
                 // 打不开应用自定义的网址（weixin:// 之类）
                 val known = SCHEMES.any { load.uri.startsWith(it, true) }
                 return if (onNavigate?.invoke(load.uri) == true || !known) GeckoResult.deny() else GeckoResult.allow()
@@ -201,6 +205,8 @@ internal class Page(context: Context, private val source: PageSource, private va
             .put("password", PublicProxy.shared.password)
         Engine.ask("guard", proxy) { ready ->
             if (closed) return@ask
+            Engine.onRefused += onRefused
+            navigating = target
             if (ready == "true") loadSource() else onError?.invoke("网页内核没有准备好，请重试")
         }
     }
@@ -236,6 +242,7 @@ internal class Page(context: Context, private val source: PageSource, private va
         // 两个应用的网页可能同时开着，只清自己的
         if (Engine.onRequest === onRequest) Engine.onRequest = null
         if (Engine.onReplaceFailed === onReplaceFailed) Engine.onReplaceFailed = null
+        Engine.onRefused -= onRefused
         pending.clear()
         if (session.isOpen) session.close()
     }
@@ -265,11 +272,12 @@ internal class Page(context: Context, private val source: PageSource, private va
     private companion object {
         /** 扩展凭它认出浏览器的标签，不会发给网站 */
         const val BROWSER_HEADER = "X-WristWeb-Browser"
+        const val BLOCKED = "不允许访问内网地址"
 
         val SCHEMES = listOf("http:", "https:", "data:", "about:", "blob:", "javascript:")
 
         fun describe(uri: String?, error: WebRequestError, profile: Profile) = when {
-            profile.guarded && PublicProxy.shared.wasBlocked(uri) -> "不允许访问内网地址"
+            profile.guarded && PublicProxy.shared.wasBlocked(uri) -> BLOCKED
             error.category == WebRequestError.ERROR_CATEGORY_NETWORK -> "网络不通（${error.code}）"
             error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> "网站证书有问题（${error.code}）"
             error.category == WebRequestError.ERROR_CATEGORY_URI -> "网址无效（${error.code}）"

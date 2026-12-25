@@ -55,6 +55,8 @@ internal class ListPanel(context: Context, private val onBack: () -> Unit) : Scr
                 setColor(if (accent) Colors.ACCENT else Colors.SURFACE)
             }
             setPadding(context.dp(14), context.dp(9), context.dp(14), context.dp(9))
+            // 系统画的焦点框是方的
+            defaultFocusHighlightEnabled = false
             setOnClickListener { onClick() }
         }
         row.addView(line(title, 14f, if (accent) Color.BLACK else Color.WHITE))

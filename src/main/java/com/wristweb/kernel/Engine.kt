@@ -29,6 +29,9 @@ internal object Engine {
     var onRequest: ((String) -> Unit)? = null
     var onReplaceFailed: (() -> Unit)? = null
 
+    /** 受限网页的主页面被扩展拦下了 */
+    val onRefused = mutableSetOf<(url: String) -> Unit>()
+
     fun start(context: Context): GeckoRuntime {
         runtime?.let { return it }
         val app = context.applicationContext
@@ -124,6 +127,7 @@ internal object Engine {
             val json = message as? JSONObject ?: return
             when (json.optString("type")) {
                 "request" -> onRequest?.invoke(json.optString("url"))
+                "refused" -> onRefused.toList().forEach { it(json.optString("url")) }
                 "replaceFailed" -> onReplaceFailed?.invoke()
                 "reply" -> replies.remove(json.optInt("id"))?.invoke(if (json.isNull("result")) null else json.optString("result"))
             }

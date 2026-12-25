@@ -17,8 +17,13 @@ const browserTabs = new Set();
 const scripted = (d) => !d.incognito && !browserTabs.has(d.tabId);
 
 browser.webRequest.onBeforeSendHeaders.addListener((d) => {
-  // 代理没生效就不发出去
-  if (d.incognito) return { cancel: d.proxyInfo?.type !== "socks" };
+  if (d.incognito) {
+    // 代理没生效就不发出去。Gecko 规定 localhost 不走代理，也在这里拦下
+    if (d.proxyInfo?.type === "socks") return {};
+    // 主页面被取消时内核不会报错，要自己通知
+    if (d.type === "main_frame") app.postMessage({ type: "refused", url: d.url });
+    return { cancel: true };
+  }
   if (d.type !== "main_frame") return {};
   const headers = d.requestHeaders.filter((h) => h.name.toLowerCase() !== BROWSER);
   if (headers.length !== d.requestHeaders.length) {

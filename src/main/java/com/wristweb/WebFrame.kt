@@ -34,7 +34,7 @@ internal class WebFrame(context: Context) : FrameLayout(context) {
     private val bar = (screen.heightPixels * BAR).toInt()
     private val side = (screen.widthPixels * (1 - Engine.VIEW_WIDTH) / 2).toInt()
 
-    val web = GeckoView(context)
+    val web = GeckoView(context).apply { coverUntilFirstPaint(Color.BLACK) }
     private val message = TextView(context).apply {
         textSize = 13f
         gravity = Gravity.CENTER
