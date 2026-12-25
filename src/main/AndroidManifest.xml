@@ -14,7 +14,12 @@
         android:name="android.permission.MODIFY_AUDIO_SETTINGS"
         tools:node="remove" />
 
-    <!-- 没有桌面图标，只给腕上阅读调用。权限在腕上阅读里声明，签名相同才拿得到 -->
+    <!-- 核对调用方时要看得到它们，名单在 Client.kt -->
+    <queries>
+        <package android:name="io.legado.app.watch.release" />
+        <package android:name="com.wristai" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_web"
@@ -25,15 +30,35 @@
             android:name="com.google.android.wearable.standalone"
             android:value="true" />
 
+        <!-- 谁都能绑定，但每条消息都由 WebService 核对发送方的包名和签名 -->
         <service
             android:name=".WebService"
             android:exported="true"
-            android:permission="io.legado.app.watch.permission.WEB" />
+            tools:ignore="ExportedService" />
         <activity
-            android:name=".PageActivity"
+            android:name=".browser.BrowserActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden|density|fontScale|locale"
             android:exported="true"
-            android:permission="io.legado.app.watch.permission.WEB"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+        </activity>
+        <!-- 在调用方的任务里打开，不和浏览器混在一起 -->
+        <activity
+            android:name=".PageActivity"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden|density|fontScale|locale"
+            android:exported="false"
             android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

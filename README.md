@@ -1,0 +1,40 @@
+# 腕上浏览器
+
+圆屏手表上的浏览器，同时把网页内核借给别的应用用。很多手表系统没有 WebView，也没法安装 WebView 组件，所以自带 GeckoView（Firefox 的内核）。包名 `com.wristweb`，安装包约 90 MB，装好约 260 MB；不用时整个进程退出，不占内存。
+
+## 结构
+
+- `kernel/`：内核能力，不知道谁在用。`Engine` 启动 Gecko 和内置扩展，`Page` 是一个网页，`PublicProxy` 是只肯连公网的本机代理。
+- `Profile`（`Page.kt`）决定网页用哪份登录数据、受哪些限制：
+  - `SCRIPTED`：给腕上阅读执行书源脚本，可读写 Cookie、替换内容、嗅探请求，能访问局域网。
+  - `BROWSER`：桌面上的浏览器，数据单独一份。
+  - `GUARDED_*`：网址不可信（AI 给的）时用，隐私模式，只能访问公网，关掉就清除。
+- `assets/bridge/`：内置扩展。`page.js` 在网页里执行脚本；`background.js` 按上面的分类处理请求。
+- `WebService`、`PageActivity`、`Protocol`、`Client`：给别的应用用的服务。
+- `browser/`：浏览器界面，只用到 `kernel/` 和 `WebFrame`。
+
+## 给别的应用用
+
+目前是腕上阅读（`io.legado.app.watch.release`）和腕上AI（`com.wristai`）。约定写在 `Protocol.kt`，两边各有一份 `WebEngine.kt`，要一起改；不兼容时加大版本号，并调高它们的 `MIN_VERSION`。
+
+- 服务谁都能绑定，但每条消息都按 `Message.sendingUid` 核对包名和签名证书，名单在 `Client.kt`，对不上的直接丢弃。
+- 显示网页的 `PageActivity` 不导出，只能用服务发回的一次性 PendingIntent 打开。
+- 调用方按证书指纹核对内核，所以签名密钥不能换。
+
+## 内网拦截
+
+受限网页的请求由扩展全部转到 `PublicProxy`：域名由代理解析和检查，并且只连检查过的那个地址，所以跳转、子请求、WebSocket 和 DNS 重绑定都绕不过去。代理没生效的请求在发出前取消；不走代理的 WebRTC、WebTransport 在 `Engine` 里关掉。改动这部分或升级 GeckoView 后，要用真的内网服务器重新验证。
+
+Gecko 的扩展接口看不到 `contextId`，所以受限网页靠隐私模式识别，浏览器的标签靠第一次请求带的请求头识别（发出前去掉）。
+
+## 构建和发布
+
+脚本依赖作者自己的构建服务器（`~/bsh` 是登录服务器执行命令的包装）。在自己的电脑上，配好签名参数后运行 `./gradlew assembleArm64Release` 即可。
+
+```sh
+scripts/build.sh                 # arm64、arm32 正式包
+scripts/build.sh test X86        # 单元测试和模拟器用的包（Gecko 144，Mozilla 之后不再提供 x86）
+scripts/release.sh "更新说明"    # 发布到对象存储，两个应用从 web.json 读取
+```
+
+版本号在 `web.properties`。

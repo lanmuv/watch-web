@@ -1,0 +1,109 @@
+package com.wristweb
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.graphics.Color
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.WindowManager
+import android.widget.TextView
+import com.wristweb.kernel.Engine
+import com.wristweb.kernel.Page
+
+/** 替别的应用显示网页。点「完成」把当前网页的源码和 Cookie 交回去 */
+class PageActivity : Activity() {
+
+    private var page: Page? = null
+    private var request: PageRequest? = null
+    private var canGoBack = false
+    private lateinit var frame: WebFrame
+    private lateinit var backButton: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val token = intent.getStringExtra(Protocol.TOKEN)
+        val request = WebService.opening.find { it.token == token }
+        if (request == null) {
+            // 进程被系统回收过，原来的请求已经没了
+            finish()
+            return
+        }
+        WebService.opening.remove(request)
+        this.request = request
+        shown += this
+        Lifetime.hold(this)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        frame = WebFrame(this)
+        frame.title.text = request.title.ifEmpty { "正在打开…" }
+        backButton = pill("关闭", Colors.SURFACE, Color.WHITE) { onBackPressed() }
+        frame.buttons.addView(backButton)
+        frame.buttons.addView(pill("完成", Colors.ACCENT, Color.BLACK) { complete() })
+        setContentView(frame)
+
+        val page = Page(this, request.source, background = false)
+        this.page = page
+        page.onTitle = { if (it.isNotBlank()) frame.title.text = it }
+        page.onLoading = { if (it) frame.showMessage(null) }
+        page.onError = frame::showMessage
+        page.onFullScreen = frame::setFullScreen
+        page.onBackState = {
+            canGoBack = it
+            backButton.text = if (it) "返回" else "关闭"
+        }
+        page.session.promptDelegate = Prompts(this)
+        page.open()
+        Engine.whenInstalled { if (!page.closed) frame.web.setSession(page.session) }
+    }
+
+    private fun complete() {
+        val page = page ?: return finish()
+        page.eval(RenderJob.OUTER_HTML) { json, _ ->
+            page.cookies { cookies ->
+                request?.succeed(page.url, RenderJob.decode(json).orEmpty(), cookies, page.redirected)
+                finish()
+            }
+        }
+    }
+
+    @SuppressLint("GestureBackNavigation")
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val page = page ?: return finish()
+        when {
+            page.fullScreen -> page.session.exitFullScreen()
+            canGoBack -> page.session.goBack()
+            else -> finish()
+        }
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent) =
+        Crown.scroll(this, event)?.let(::scrollPage) ?: super.dispatchGenericMotionEvent(event)
+
+    override fun dispatchKeyEvent(event: KeyEvent) =
+        Crown.scroll(this, event)?.let(::scrollPage) ?: super.dispatchKeyEvent(event)
+
+    private fun scrollPage(px: Float): Boolean {
+        page?.let { frame.scrollPage(it.session, px) }
+        return true
+    }
+
+    override fun onDestroy() {
+        // 没点完成就离开，也要答复，不然对方会一直等
+        request?.fail(CANCELLED)
+        page?.close()
+        shown -= this
+        Lifetime.release(this, this)
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CANCELLED = "cancelled"
+
+        /** 两个应用可能各开着一个，销毁时移除 */
+        private val shown = mutableSetOf<PageActivity>()
+
+        internal fun close(which: (PageRequest) -> Boolean) = shown.filter { it.request?.let(which) == true }.forEach { it.finish() }
+    }
+}
