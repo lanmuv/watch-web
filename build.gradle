@@ -24,11 +24,13 @@ android {
 
     signingConfigs {
         release {
-            // 调用方按这个密钥的证书指纹核对内核，不能换
-            storeFile = file(project.property('RELEASE_STORE_FILE'))
-            storePassword = project.property('RELEASE_STORE_PASSWORD')
-            keyAlias = project.property('RELEASE_KEY_ALIAS')
-            keyPassword = project.property('RELEASE_KEY_PASSWORD')
+            // 调用方按这个密钥的证书指纹核对内核，不能换。密钥只在构建服务器上，没有时用 debug 签名
+            if (project.hasProperty('RELEASE_STORE_FILE')) {
+                storeFile = file(project.property('RELEASE_STORE_FILE'))
+                storePassword = project.property('RELEASE_STORE_PASSWORD')
+                keyAlias = project.property('RELEASE_KEY_ALIAS')
+                keyPassword = project.property('RELEASE_KEY_PASSWORD')
+            }
         }
     }
 
@@ -42,7 +44,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.release
+            signingConfig = project.hasProperty('RELEASE_STORE_FILE') ? signingConfigs.release : signingConfigs.debug
             minifyEnabled = !project.hasProperty('watchFast')
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

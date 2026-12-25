@@ -2,6 +2,10 @@
 
 圆屏手表上的浏览器，同时把网页内核借给别的应用用。很多手表系统没有 WebView，也没法安装 WebView 组件，所以自带 GeckoView（Firefox 的内核）。包名 `com.wristweb`，安装包约 90 MB，装好约 260 MB；不用时整个进程退出，不占内存。
 
+## 安装
+
+在 [Releases](https://github.com/lanmuv/watch-web/releases) 下载，或在腕上阅读、腕上AI 的 设置 → 网页内核 里下载。要求 Android 9 以上。多数圆屏手表是 32 位系统，选 `arm32`；装不上再试 `arm64`。
+
 ## 结构
 
 - `kernel/`：内核能力，不知道谁在用。`Engine` 启动 Gecko 和内置扩展，`Page` 是一个网页，`PublicProxy` 是只肯连公网的本机代理。
@@ -29,7 +33,9 @@ Gecko 的扩展接口看不到 `contextId`，所以受限网页靠隐私模式�
 
 ## 构建和发布
 
-脚本依赖作者自己的构建服务器（`~/bsh` 是登录服务器执行命令的包装）。在自己的电脑上，配好签名参数后运行 `./gradlew assembleArm64Release` 即可。
+在自己的电脑上运行 `./gradlew assembleArm64Release` 即可，没有正式密钥时用 debug 签名。这样的包能当浏览器用，但腕上阅读和腕上AI 会因为签名不同而不认；要一起改的话，把各处的证书指纹换成自己的。
+
+下面的脚本依赖作者自己的构建服务器（`~/bsh` 是登录服务器执行命令的包装）：
 
 ```sh
 scripts/build.sh                 # arm64、arm32 正式包
@@ -38,3 +44,7 @@ scripts/release.sh "更新说明"    # 发布到对象存储，两个应用从 w
 ```
 
 版本号在 `web.properties`。
+
+## 许可证
+
+[GPL-3.0](LICENSE)。网页内核的代码最初写在 [腕上阅读](https://github.com/lanmuv/legado-watch) 里。安装包内含 Mozilla 的 [GeckoView](https://mozilla.github.io/geckoview/)（MPL-2.0），未作修改。
