@@ -36,7 +36,7 @@ class DownloadsTest {
         assertEquals("下载", name("https://a.com/.."))
     }
 
-    private val manifest = """{"versionCode":2,"versionName":"1.1","notes":"n","files":{"armeabi-v7a":{"apk":"%s","sha256":"ab","size":9}}}"""
+    private val manifest = """{"versionCode":2,"versionName":"1.1","notes":"n","files":{"armeabi-v7a":{"apk":"%s","sha256":"${"ab".repeat(32)}","size":9}}}"""
 
     @Test
     fun updatePicksThisWatchsPackage() {
