@@ -127,7 +127,7 @@ internal class WebFrame(context: Context) : FrameLayout(context) {
         setProgress(null)
         choices.forEachIndexed { i, (label, onClick) ->
             val main = i == 0
-            actions.addView(context.pill(label, if (main) Colors.accent else Colors.SURFACE, if (main) Colors.onAccent else Color.WHITE, onClick))
+            actions.addView(context.pill(label, if (main) Colors.accent else Colors.SURFACE, if (main) Colors.onAccent else Color.WHITE, onClick).apply { minHeight = context.dp(38) })
         }
     }
 
