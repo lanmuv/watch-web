@@ -104,7 +104,9 @@ internal class Page(context: Context, private val source: PageSource, private va
     private var target = source.url
     private var state = source.state
     private var latest: GeckoSession.SessionState? = null
-    private var loaded = false
+    /** 已经开始加载网页。启动内核时就失败的话一直是 false，这时刷新没有用，要重新开一个 */
+    var loaded = false
+        private set
     private var port: WebExtension.Port? = null
     private val pending = Replies<Evaluated>(timeout = 0)
     /** 应用给的 Cookie 全都写进去了 */
@@ -223,12 +225,12 @@ internal class Page(context: Context, private val source: PageSource, private va
         }
     }
 
-    fun open() = Engine.whenInstalled {
+    fun open() = Engine.whenInstalled(::fail) {
         if (closed) return@whenInstalled
         if (source.options.desktop) setDesktop(true)
         Engine.attach(session, this)
         session.open(runtime)
-        Engine.whenReady { if (!closed) load() }
+        Engine.whenReady(::fail) { if (!closed) load() }
     }
 
     private fun load() = when (source.profile) {
@@ -303,7 +305,7 @@ internal class Page(context: Context, private val source: PageSource, private va
             if (closed) return@ask
             Engine.onRefused += onRefused
             navigating = target
-            if (answer.value == "true") loadSource() else onError?.invoke("网页内核没有准备好，请重试")
+            if (answer.value == "true") loadSource() else fail("网页内核没有准备好")
         }
     }
 
@@ -322,7 +324,7 @@ internal class Page(context: Context, private val source: PageSource, private va
     private fun loadData(bytes: ByteArray, mime: String) = session.load(GeckoSession.Loader().data(bytes, mime))
 
     private fun fail(reason: String) {
-        onError?.invoke("$reason，请重试")
+        if (!closed) onError?.invoke("$reason，请重试")
     }
 
     /** 网页脚本的结果。[json] 在页面还没准备好时是 "null"；[broken] 表示脚本本身写错了，重试也没有用 */

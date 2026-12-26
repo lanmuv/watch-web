@@ -3,12 +3,14 @@ package com.wristweb.kernel
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebRequest
 import java.io.File
 
@@ -19,8 +21,9 @@ internal object Engine {
     private var runtime: GeckoRuntime? = null
     private var bridge: WebExtension? = null
     private var background: WebExtension.Port? = null
-    private var waiting = mutableListOf<() -> Unit>()
-    private var waitingBridge = mutableListOf<() -> Unit>()
+    private var installing = false
+    private val installed = Gate("内置扩展没有装好", START_TIMEOUT)
+    private val ready = Gate("网页内核没有响应", START_TIMEOUT)
     private val replies = Replies<Answer>(REPLY_TIMEOUT)
 
     /** 网页区域占屏幕宽度的比例 */
@@ -36,7 +39,11 @@ internal object Engine {
     val onRefused = mutableSetOf<(url: String) -> Unit>()
 
     fun start(context: Context): GeckoRuntime {
-        runtime?.let { return it }
+        runtime?.let {
+            // 上次没装好的话再试一次
+            install(it)
+            return it
+        }
         val app = context.applicationContext
         // 手表内存小：所有网页共用一个进程，少留缓存。
         // 关掉 WebRTC 和 WebTransport：它们不走代理，会绕过 PublicProxy；代理失败时也不许改成直连。
@@ -74,50 +81,70 @@ internal object Engine {
             .build()
         return GeckoRuntime.create(app, settings).also {
             runtime = it
-            val controller = it.webExtensionController
-            controller.ensureBuiltIn("resource://android/assets/bridge/", "bridge@wristweb").accept { extension ->
-                // 受限网页在隐私模式里打开，扩展要另外授权才管得到。授权会重启扩展，只在第一次做
-                if (extension!!.metaData.allowedInPrivateBrowsing) installed(extension)
-                else controller.setAllowedInPrivateBrowsing(extension, true).accept { installed(it!!) }
-            }
+            install(it)
         }
     }
 
-    private fun installed(extension: WebExtension) {
+    private fun install(runtime: GeckoRuntime) {
+        if (installing || bridge != null) return
+        installing = true
+        val controller = runtime.webExtensionController
+        val onError = { error: Throwable? ->
+            installing = false
+            Log.w("WristWeb", "内置扩展装不上", error)
+            installed.fail("内置扩展装不上")
+        }
+        controller.ensureBuiltIn("resource://android/assets/bridge/", "bridge@wristweb").accept({ extension ->
+            // 受限网页在隐私模式里打开，扩展要另外授权才管得到。授权会重启扩展，只在第一次做
+            if (extension!!.metaData.allowedInPrivateBrowsing) onInstalled(controller, extension)
+            else controller.setAllowedInPrivateBrowsing(extension, true).accept({ onInstalled(controller, it!!) }, onError)
+        }, onError)
+    }
+
+    private fun onInstalled(controller: WebExtensionController, extension: WebExtension) {
         extension.setMessageDelegate(BackgroundPort, "background")
         // 先把插件开关好再打开网页
-        Plugins.start(requireNotNull(runtime).webExtensionController) {
+        Plugins.start(controller) {
+            installing = false
             bridge = extension
-            val blocks = waitingBridge
-            waitingBridge = mutableListOf()
-            blocks.forEach { it() }
+            installed.open()
         }
     }
 
     /** 文字放大多少、让网页用深色还是浅色，对所有网页生效 */
     fun setLook(fontScale: Float, dark: Boolean) {
         val settings = runtime?.settings ?: return
-        settings.setFontSizeFactor(fontScale)
+        setFontScale(fontScale)
         settings.preferredColorScheme = if (dark) GeckoRuntimeSettings.COLOR_SCHEME_DARK else GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+    }
+
+    fun setFontScale(scale: Float) {
+        runtime?.settings?.setFontSizeFactor(scale)
     }
 
     /** 下载一个文件，不带浏览器的登录信息 */
     fun fetch(context: Context, url: String, referrer: String) =
         GeckoWebExecutor(start(context)).fetch(WebRequest.Builder(url).referrer(referrer).build())
 
-    /** 清掉这份数据里的 Cookie、缓存和网站存储 */
-    fun clearData(context: Context, profile: Profile) =
-        start(context).storageController.clearDataForSessionContext(requireNotNull(profile.contextId))
-
-    /** 扩展装好后执行。这时后台脚本还没运行：内核要等第一个窗口打开之后才启动它 */
-    fun whenInstalled(block: () -> Unit) {
-        if (bridge != null) block() else waitingBridge += block
+    /**
+     * 清掉这份数据里的 Cookie、缓存和网站存储。[onDone] 的参数是出错原因，成功时为 null。
+     * 清除命令本身没有回执，所以紧跟着问一个有答复的问题：内核按顺序处理，答复了就说明已经执行到清除。
+     */
+    fun clearData(context: Context, profile: Profile, onDone: (error: String?) -> Unit) {
+        val reply = Replies<String?>(REPLY_TIMEOUT)
+        val id = reply.add("网页内核没有响应", onReply = onDone)
+        runCatching {
+            val storage = start(context).storageController
+            storage.clearDataForSessionContext(requireNotNull(profile.contextId))
+            storage.allPermissions.accept({ reply.answer(id, null) }, { reply.answer(id, it?.message ?: "网页内核出错了") })
+        }.onFailure { reply.answer(id, it.message ?: "网页内核启动不了") }
     }
 
-    /** 扩展的后台脚本运行起来后执行。必须先打开过窗口，否则一直等不到 */
-    fun whenReady(block: () -> Unit) {
-        if (background != null) block() else waiting += block
-    }
+    /** 扩展装好后执行。这时后台脚本还没运行：内核要等第一个窗口打开之后才启动它。装不上或者太久没装好执行 [onFail] */
+    fun whenInstalled(onFail: (reason: String) -> Unit = {}, block: () -> Unit) = installed.pass(onFail, block)
+
+    /** 扩展的后台脚本运行起来后执行。必须先打开过窗口，否则只会等到超时 */
+    fun whenReady(onFail: (reason: String) -> Unit, block: () -> Unit) = ready.pass(onFail, block)
 
     fun attach(session: GeckoSession, delegate: WebExtension.MessageDelegate) =
         session.webExtensionController.setMessageDelegate(bridge!!, delegate, "page")
@@ -133,9 +160,7 @@ internal object Engine {
         override fun onConnect(port: WebExtension.Port) {
             background = port
             port.setDelegate(this)
-            val blocks = waiting
-            waiting = mutableListOf()
-            blocks.forEach { it() }
+            ready.open()
         }
 
         override fun onPortMessage(message: Any, port: WebExtension.Port) {
@@ -154,10 +179,14 @@ internal object Engine {
         override fun onDisconnect(port: WebExtension.Port) {
             if (background !== port) return
             background = null
+            ready.close()
             // 之前问的不会再有答复
             replies.failAll(Answer(null, "内置扩展断开了"))
         }
     }
 
     private const val REPLY_TIMEOUT = 15_000L
+
+    /** 慢的手表第一次启动要解压内核，几十秒都可能 */
+    private const val START_TIMEOUT = 60_000L
 }

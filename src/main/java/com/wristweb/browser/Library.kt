@@ -1,5 +1,6 @@
 package com.wristweb.browser
 
+import android.annotation.SuppressLint
 import android.content.Context
 import com.wristweb.kernel.ViewOptions
 import org.json.JSONArray
@@ -31,6 +32,8 @@ internal class Library(context: Context) {
     var desktop by Switch(false)
     var blockTrackers by Switch(true)
     var javascript by Switch(true)
+    /** 网页收进圆里，见 WebFrame.fits */
+    var fitCorners by Switch(false)
 
     val options get() = ViewOptions(desktop, blockTrackers, javascript)
 
@@ -50,7 +53,9 @@ internal class Library(context: Context) {
 
     fun forget(url: String) = write(HISTORY, history.filter { it.url != url })
 
-    fun clearHistory() = write(HISTORY, emptyList())
+    /** 要写盘，不在主线程调用。没写进去时返回 false */
+    @SuppressLint("ApplySharedPref")
+    fun clearHistory() = store.edit().remove(HISTORY).commit()
 
     private fun read(key: String): List<Bookmark> =
         JSONArray(store.getString(key, "[]")).objects().map { Bookmark(it.getString("url"), it.getString("title")) }
@@ -74,31 +79,71 @@ internal fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 internal data class Tab(val id: Long, var url: String, var title: String, var state: String? = null)
 
 /**
- * 所有标签页，最近看过的在前。改动先记在内存里，[save] 时有变化才写文件。
+ * 所有标签页，最近看过的在前，最多 [MAX] 个。改动先记在内存里，[save] 时有变化才写文件。
  * 写文件在 [disk] 里依次进行，所以后写的总是新的；写不进去时 [onError] 收到原因，原来的文件不动，下次 [save] 再试。
+ * 创建时要读文件，不要放在主线程；之后都在同一个线程使用。
  */
 internal class Tabs(private val file: File, private val disk: Executor, private val onError: (Throwable) -> Unit) {
     @Volatile private var changed = false
-    private val tabs = runCatching {
-        JSONArray(file.readText()).objects()
-            .map { Tab(it.getLong("id"), it.getString("url"), it.getString("title"), it.optString("state").ifEmpty { null }) }
-    }.getOrDefault(emptyList()).toMutableList()
+    private val tabs = mutableListOf<Tab>()
+    private val recent = mutableListOf<Tab>()
+
+    init {
+        runCatching {
+            val text = file.readText()
+            // 1.2 以前只有标签页，没有最近关闭的
+            val root = if (text.startsWith("[")) JSONObject().put("tabs", JSONArray(text)) else JSONObject(text)
+            tabs += read(root, "tabs")
+            recent += read(root, "closed")
+        }
+        // 以前的版本会存下超过上限的标签页
+        if (trim().isNotEmpty()) changed = true
+    }
+
+    private fun read(root: JSONObject, key: String) = root.optJSONArray(key)?.objects().orEmpty()
+        .map { Tab(it.getLong("id"), it.getString("url"), it.getString("title"), it.optString("state").ifEmpty { null }) }
 
     val all: List<Tab> get() = tabs
 
+    /** 最近关掉的，最后关的在前。退出浏览器以后只剩网址，不能回到原来的位置 */
+    val closed: List<Tab> get() = recent
+
     fun find(id: Long) = tabs.find { it.id == id }
 
-    /** 同一个网址已经开着就用原来的 */
-    fun open(url: String) = tabs.find { it.url == url } ?: Tab(System.currentTimeMillis(), url, "").also {
+    /** 同一个网址已经开着就用原来的。超过上限时关掉最久没看的，交给 [onEvicted] */
+    fun open(url: String, onEvicted: (Tab) -> Unit = {}) = tabs.find { it.url == url } ?: add(Tab(newId(), url, ""), onEvicted)
+
+    fun restore(tab: Tab, onEvicted: (Tab) -> Unit = {}): Tab {
+        recent.removeAll { it === tab }
+        changed = true
+        return tabs.find { it.url == tab.url } ?: add(tab.copy(id = newId()), onEvicted)
+    }
+
+    private fun add(tab: Tab, onEvicted: (Tab) -> Unit) = tab.also {
         tabs.add(0, it)
+        trim().forEach(onEvicted)
         changed = true
     }
 
+    private fun newId() = maxOf(System.currentTimeMillis(), (tabs.maxOfOrNull { it.id } ?: 0) + 1)
+
+    private fun trim(): List<Tab> {
+        val extra = tabs.drop(MAX)
+        repeat(extra.size) { tabs.removeAt(tabs.lastIndex) }
+        extra.asReversed().forEach(::remember)
+        return extra
+    }
+
+    private fun remember(tab: Tab) {
+        recent.removeAll { it.url == tab.url }
+        recent.add(0, tab)
+        while (recent.size > MAX) recent.removeAt(recent.lastIndex)
+    }
+
     fun touch(tab: Tab) {
-        if (tabs.firstOrNull() === tab) return
+        if (tabs.firstOrNull() === tab || tabs.none { it === tab }) return
         tabs.removeAll { it === tab }
         tabs.add(0, tab)
-        while (tabs.size > MAX) tabs.removeAt(tabs.lastIndex)
         changed = true
     }
 
@@ -112,41 +157,49 @@ internal class Tabs(private val file: File, private val disk: Executor, private 
     }
 
     fun close(tab: Tab) {
-        if (tabs.removeAll { it === tab }) changed = true
+        if (tabs.removeAll { it === tab }) {
+            remember(tab)
+            changed = true
+        }
         save()
     }
 
-    fun clear() {
-        if (tabs.isNotEmpty()) changed = true
+    /** 最近关闭的也一起清掉。写完文件后 [onDone] 收到结果，null 是成功 */
+    fun clear(onDone: (Throwable?) -> Unit) {
         tabs.clear()
-        save()
+        recent.clear()
+        // 上一次可能没写成，所以不管有没有变化都要写
+        changed = true
+        save(onDone)
     }
 
-    fun save() {
+    fun save() = save(null)
+
+    private fun save(onDone: ((Throwable?) -> Unit)?) {
         if (!changed) return
         changed = false
         val copy = tabs.map { it.copy() }
+        val closed = recent.map { it.copy(state = null) }
         disk.execute {
-            runCatching { write(copy) }.onFailure {
-                changed = true
-                onError(it)
-            }
+            val error = runCatching { write(copy, closed) }.exceptionOrNull()
+            if (error != null) changed = true
+            if (onDone != null) onDone(error) else error?.let(onError)
         }
     }
 
-    private fun write(tabs: List<Tab>) {
-        val array = JSONArray(
-            tabs.map {
+    private fun write(tabs: List<Tab>, closed: List<Tab>) {
+        fun array(all: List<Tab>) = JSONArray(
+            all.map {
                 // 有的网站往历史记录里塞很多数据，太大就只留网址
                 JSONObject().put("id", it.id).put("url", it.url).put("title", it.title).put("state", it.state?.takeIf { s -> s.length < 200_000 })
             },
         )
         val part = File(file.path + ".part")
-        part.writeText(array.toString())
+        part.writeText(JSONObject().put("tabs", array(tabs)).put("closed", array(closed)).toString())
         if (!part.renameTo(file)) throw IOException("${file.name} 换不成新的")
     }
 
-    private companion object {
+    companion object {
         const val MAX = 8
     }
 }
@@ -183,6 +236,13 @@ internal class Offline(private val folder: File) {
             throw e
         }
         old.forEach(::delete)
+    }
+
+    /** 清掉写到一半就退出时留下的文件。列表里看不到它们，用户删不了。要和 [save] 在同一个队列里 */
+    fun cleanUp() {
+        val files = folder.listFiles().orEmpty()
+        val listed = files.filter { it.extension == "json" }.map { it.nameWithoutExtension }.toSet()
+        files.filter { it.isFile && (it.extension == "part" || it.extension == "html" && it.nameWithoutExtension !in listed) }.forEach { it.delete() }
     }
 
     fun delete(page: Saved) {

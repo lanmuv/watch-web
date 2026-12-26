@@ -8,9 +8,11 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import com.wristweb.Colors
 import com.wristweb.R
+import com.wristweb.RoundList
 import com.wristweb.dp
 
 /** 首页的三页：快速访问、搜索、菜单 */
@@ -19,16 +21,39 @@ internal fun BrowserActivity.homePages(): List<View> = listOf(quickPage(), searc
 private fun BrowserActivity.quickPage() = RoundList(this, null).apply {
     title("快速访问")
     item("添加标签页", icon = R.drawable.ic_add, style = RoundList.Style.BUTTON) { askAddress("", newTab = true) }
-    if (tabs.all.isNotEmpty()) section("标签页")
-    tabs.all.forEach { tab ->
-        item(tab.title.ifBlank { Address.host(tab.url) }, Address.host(tab.url), R.drawable.ic_tab, onLongClick = {
-            confirm("关闭这个标签页？", tab.title.ifBlank { tab.url }, "关闭") { closeTab(tab) }
-        }) { show(tab) }
-    }
+    val all = tabs.all
+    if (all.isNotEmpty()) section("标签页 · 长按关闭")
+    all.take(RECENT).forEach { tab(this@quickPage, it) }
+    if (all.size > RECENT) item("全部标签页", "${all.size} 个", R.drawable.ic_tab) { push { tabsPage() } }
+    undo(this@quickPage)
     val favorites = library.favorites
-    if (favorites.isNotEmpty()) section("收藏")
-    favorites.forEach { page -> favorite(this@quickPage, page) }
-    if (tabs.all.isNotEmpty() || favorites.isNotEmpty()) note("长按可以关闭或删除")
+    if (favorites.isNotEmpty()) section("收藏 · 长按删除")
+    favorites.take(FAVORITES).forEach { favorite(this@quickPage, it) }
+    if (favorites.size > FAVORITES) item("全部收藏", "${favorites.size} 个", R.drawable.ic_star) { push { favoritesPage() } }
+}
+
+/** 首页只放最近的几个，不然收藏要滚很久才看得到 */
+private const val RECENT = 3
+private const val FAVORITES = 5
+
+internal fun BrowserActivity.tabsPage(): RoundList = list("标签页") {
+    if (tabs.all.isEmpty()) note("没有打开的标签页")
+    tabs.all.forEach { tab(this@tabsPage, it) }
+    if (tabs.all.isNotEmpty()) note("长按关闭")
+    undo(this@tabsPage)
+    item("添加标签页", icon = R.drawable.ic_add) { askAddress("", newTab = true) }
+}
+
+/** 关错了能恢复，所以长按直接关，不再询问 */
+private fun RoundList.tab(browser: BrowserActivity, tab: Tab) =
+    item(browser.name(tab), Address.host(tab.url), R.drawable.ic_tab, onLongClick = {
+        browser.closeTab(tab)
+        browser.refresh()
+    }) { browser.show(tab) }
+
+private fun RoundList.undo(browser: BrowserActivity) {
+    val last = browser.tabs.closed.firstOrNull() ?: return
+    item("恢复关掉的标签页", browser.name(last), R.drawable.ic_undo) { browser.restoreTab(last) }
 }
 
 private fun RoundList.favorite(browser: BrowserActivity, page: Bookmark) =
@@ -50,39 +75,44 @@ private fun BrowserActivity.searchPage() = FrameLayout(this).apply {
         },
         FrameLayout.LayoutParams(-1, -2).apply { topMargin = (h * 0.17f).toInt() },
     )
-    addView(
-        TextView(context).apply {
-            text = "搜点什么"
+    fun button(label: String, icon: Int, color: Int, textColor: Int, onClick: () -> Unit) = LinearLayout(context).apply {
+        gravity = Gravity.CENTER
+        setPadding(context.dp(18), 0, context.dp(18), 0)
+        background = GradientDrawable().apply { cornerRadius = h / 2f; setColor(color) }
+        contentDescription = label
+        setOnClickListener { onClick() }
+        val image = ImageView(context).apply {
+            setImageResource(icon)
+            setColorFilter(textColor)
+        }
+        addView(image, LinearLayout.LayoutParams(context.dp(20), context.dp(20)).apply { marginEnd = context.dp(8) })
+        val text = TextView(context).apply {
+            text = label
             textSize = 14f
-            setTextColor(Colors.DIM)
-            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(textColor)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(context.dp(20), 0, context.dp(20), 0)
-            background = GradientDrawable().apply { cornerRadius = h / 2f; setColor(Colors.SURFACE) }
-            setOnClickListener { askAddress("", newTab = true) }
-        },
-        FrameLayout.LayoutParams((w * 0.86f).toInt(), (h * 0.2f).toInt(), Gravity.CENTER_HORIZONTAL).apply { topMargin = (h * 0.35f).toInt() },
-    )
+        }
+        addView(text, LinearLayout.LayoutParams(-2, -2))
+    }
     addView(
-        ImageView(context).apply {
-            setImageResource(R.drawable.ic_search)
-            setColorFilter(Colors.onAccent)
-            contentDescription = "搜索"
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(0, context.dp(11), 0, context.dp(24))
-            background = GradientDrawable().apply { cornerRadius = h * 0.12f; setColor(Colors.accent) }
-            setOnClickListener { askAddress("", newTab = true) }
-        },
-        FrameLayout.LayoutParams((w * 0.55f).toInt(), (h * 0.24f).toInt(), Gravity.CENTER_HORIZONTAL).apply { topMargin = (h * 0.745f).toInt() },
+        button("搜索或输入网址", R.drawable.ic_search, Colors.accent, Colors.onAccent) { askAddress("", newTab = true) },
+        FrameLayout.LayoutParams((w * 0.86f).toInt(), (h * 0.22f).toInt(), Gravity.CENTER_HORIZONTAL).apply { topMargin = (h * 0.34f).toInt() },
     )
+    val last = tabs.all.firstOrNull()
+    val next = if (last == null) button("快速访问", R.drawable.ic_star, Colors.SURFACE, Color.WHITE) { turnTo(0) }
+    else button("继续浏览 · ${Address.host(last.url)}", R.drawable.ic_tab, Colors.SURFACE, Color.WHITE) { show(last) }
+    // 下面留给表示第几页的圆点
+    val bottom = minOf((h * 0.8f).toInt(), h - context.dp(22))
+    val top = (h * 0.6f).toInt()
+    addView(next, FrameLayout.LayoutParams((w * 0.7f).toInt(), bottom - top, Gravity.CENTER_HORIZONTAL).apply { topMargin = top })
 }
 
 private fun BrowserActivity.menuPage() = RoundList(this, null).apply {
     title("菜单")
     item("收藏", icon = R.drawable.ic_star) { push { favoritesPage() } }
     item("历史记录", icon = R.drawable.ic_history) { push { historyPage() } }
-    item("离线网页", icon = R.drawable.ic_download_for_offline) { push { offlinePage() } }
+    item("离线网页", icon = R.drawable.ic_download_for_offline) { openOfflineList() }
     item("下载内容", icon = R.drawable.ic_cloud_download) { push { downloadsPage() } }
     item("插件管理", icon = R.drawable.ic_extension) { openPlugins() }
     item("设置", icon = R.drawable.ic_settings) { push { settingsPage() } }
@@ -92,6 +122,7 @@ private fun BrowserActivity.favoritesPage() = list("收藏") {
     val pages = library.favorites
     if (pages.isEmpty()) note("还没有收藏。看网页时在菜单里点「收藏」")
     pages.forEach { favorite(this@favoritesPage, it) }
+    if (pages.isNotEmpty()) note("长按删除")
 }
 
 private fun BrowserActivity.historyPage() = list("历史记录") {
@@ -103,16 +134,35 @@ private fun BrowserActivity.historyPage() = list("历史记录") {
         }) { openInTab(page.url) }
     }
     if (pages.isNotEmpty()) item("清空历史记录", icon = R.drawable.ic_delete) {
-        confirm("清空历史记录？", null, "清空") { library.clearHistory() }
+        confirm("清空历史记录？", null, "清空") {
+            background({ library.clearHistory() }) {
+                if (it.getOrDefault(false)) refresh() else toast("历史记录没有清掉：手表存储写不进去")
+            }
+        }
+    }
+}
+
+/** 每一份都要读文件，在后台读完再列出来 */
+private var saved: List<Pair<Offline.Saved, Long>>? = null
+
+private fun BrowserActivity.openOfflineList() {
+    saved = null
+    push { offlinePage() }
+    background({ offline.all.map { it to it.file.length() } }) {
+        saved = it.getOrDefault(emptyList())
+        refresh()
     }
 }
 
 private fun BrowserActivity.offlinePage() = list("离线网页") {
-    val pages = offline.all
+    val pages = saved ?: return@list note("正在读取…")
     if (pages.isEmpty()) note("看网页时在菜单里点「保存离线网页」，没有网络也能看")
-    pages.forEach { page ->
-        item(page.title, "${Downloads.size(page.file.length())} · ${Address.host(page.url)}", R.drawable.ic_download_for_offline, onLongClick = {
-            confirm("删除这个离线网页？", page.title, "删除") { offline.delete(page) }
+    pages.forEach { (page, size) ->
+        item(page.title, "${Downloads.size(size)} · ${Address.host(page.url)}", R.drawable.ic_download_for_offline, onLongClick = {
+            confirm("删除这个离线网页？", page.title, "删除") {
+                offline.delete(page)
+                saved = saved?.filter { it.first !== page }
+            }
         }) { openOffline(page) }
     }
     if (pages.isNotEmpty()) note("长按可以删除")
@@ -143,4 +193,21 @@ private fun BrowserActivity.downloadsPage(): RoundList {
         same
     }
     return page
+}
+
+/** 手机扫码打开同一个网址 */
+internal fun BrowserActivity.phonePage(url: String) = list("用手机接着看") {
+    // 码太密手表屏幕上扫不出来
+    val code = if (url.length <= 500) QrCode.bitmap(url, (resources.displayMetrics.widthPixels * 0.62f).toInt()) else null
+    if (code == null) return@list note("这个网址太长，做成二维码扫不出来。可以复制网址，再用别的办法发到手机")
+    val image = ImageView(this@phonePage).apply {
+        setImageBitmap(code)
+        adjustViewBounds = true
+        scaleType = ImageView.ScaleType.CENTER
+        contentDescription = "二维码"
+        keepScreenOn = true
+    }
+    view(image)
+    centerLast()
+    note("只传网址，不带登录状态。需要登录的网页要在手机上重新登录")
 }

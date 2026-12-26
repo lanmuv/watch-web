@@ -4,14 +4,16 @@
 
 ## 功能
 
-- 首页左右滑动：快速访问（标签页、收藏）、搜索、菜单。列表跟着圆弧缩放，支持表冠。
-- 标签页最多 8 个，只有正在看的那个占内存，其余切回来时恢复到原来的位置。
+- 首页左右滑动：快速访问（最近的标签页、收藏）、搜索和继续浏览、菜单。列表跟着圆弧缩放，支持表冠。
+- 标签页最多 8 个，只有正在看的那个占内存，其余切回来时恢复到原来的位置。再开新的会关掉最久没看的，关掉的可以恢复。
+- 输入网址时从收藏和历史里给出候选，可以粘贴并打开；系统键盘不好用时，有自带的英文键盘。
+- 「完整显示」把网页收进圆里，角落的按钮也点得到；二维码把当前网址交给手机接着看（只有网址，不带登录状态）。
 - 离线网页：连同样式和图片存成一份 HTML，打开时不联网也不运行脚本。
 - 下载内容、页内查找、电脑版网页、长按链接和图片、六种搜索引擎、五种主题颜色。
 - 插件：可以装 Firefox 附加组件（uBlock Origin、Dark Reader、沉浸式翻译等），能打开插件的小窗口。
-- 在 设置 → 更新 里更新自己。
+- 在 设置 → 更新 里更新自己，断了可以接着下。
 
-已知限制：离开浏览器太久，进行中的下载可能中断，要重新下载；保存离线网页时，太大的图片、视频和网页字体不会保存；插件比较占内存，建议只装一两个。
+已知限制：离开浏览器太久，进行中的下载可能中断，要重新下载；保存离线网页要等它读完才能离开；太大的图片、视频和网页字体不会保存；插件比较占内存，建议只装一两个。
 
 ## 安装
 
@@ -26,8 +28,9 @@
   - `GUARDED_*`：网址不可信（AI 给的）时用，隐私模式，只能访问公网，关掉就清除。
 - `assets/bridge/`：内置扩展。`page.js` 在网页里执行脚本；`background.js` 按上面的分类处理请求。改了任何一个都要加大 `manifest.json` 里的版本号，否则升级安装后仍在用旧脚本。
 - `SCRIPTED` 的网页可能同时开着几个（显示着一个，后台又渲染一个），各有一个编号：第一次请求用请求头带给扩展，扩展据此认出标签页，换内容、嗅探、拦截跳转只对那一个标签生效。请求头在发出前去掉。
+- `WebFrame`、`RoundList`、`InputPage`、`Prompts`：圆屏上的网页画面、列表、输入页和网页弹窗，浏览器和 `PageActivity` 共用。
 - `WebService`、`PageActivity`、`Protocol`、`Client`：给别的应用用的服务。
-- `browser/`：浏览器界面，只用到 `kernel/` 和 `WebFrame`。`BrowserActivity` 底下是网页，上面盖着一层层的列表页（`RoundList`），各页的内容在 `Home.kt` 和 `SettingsPages.kt`。
+- `browser/`：浏览器界面，只用到 `kernel/` 和 `WebFrame`。`BrowserActivity` 底下是网页，上面盖着一层层的列表页，各页的内容在 `Home.kt` 和 `SettingsPages.kt`。
 
 插件对所有普通网页生效，所以 `Plugins` 只在浏览器打开时启用它们，离开就停用，不影响腕上阅读读网页；受限网页在隐私模式里，插件没有权限。
 
@@ -56,20 +59,20 @@ Gecko 的扩展接口看不到 `contextId`，所以受限网页靠隐私模式�
 
 在自己的电脑上运行 `./gradlew assembleArm64Release` 即可，没有正式密钥时用 debug 签名。这样的包能当浏览器用，但腕上阅读和腕上AI 会因为签名不同而不认；要一起改的话，把各处的证书指纹换成自己的。
 
-下面的脚本依赖作者自己的构建服务器（`~/bsh` 是登录服务器执行命令的包装）：
+推送到 GitHub 后，[Actions](https://github.com/lanmuv/watch-web/actions) 会跑测试并打出三种架构的安装包。这些包**没有签名**，装不上；作者把它们取回来，在自己的服务器上签名（`~/bsh` 是登录服务器执行命令的包装），密钥不离开服务器：
 
 ```sh
-scripts/build.sh                 # arm64、arm32 正式包
-scripts/build.sh test X86        # 单元测试和模拟器用的包（Gecko 144，Mozilla 之后不再提供 x86）
-node --test src/test/bridge/bridge.test.mjs   # 内置扩展的测试，在本机跑，不用服务器
+scripts/sign.sh                  # 取回当前提交的 arm64、arm32 包并签名
+scripts/sign.sh X86              # 模拟器用的包（Gecko 144，Mozilla 之后不再提供 x86）
 scripts/release.sh "更新说明"    # 发布到对象存储，浏览器自己和两个应用都从 web.json 读取更新
+node --test src/test/bridge/bridge.test.mjs   # 内置扩展的测试，也可以在本机跑
 ```
 
 版本号在 `web.properties`。发布的顺序：
 
 1. 改版本号，更新这份 README。
-2. 构建 x86 包，在模拟器上过一遍下面的清单；再用 arm32 包测内网拦截，它的 Gecko 版本比 x86 的新。
-3. 运行 `scripts/release.sh`，再把同样的两个安装包传到 GitHub Release。
+2. 推送，等 GitHub 打好包；签好 x86 包，在模拟器上过一遍下面的清单；再用 arm32 包测内网拦截，它的 Gecko 版本比 x86 的新。
+3. 运行 `scripts/sign.sh` 和 `scripts/release.sh`，再把同样的两个安装包传到 GitHub Release。
 
 改动 `kernel/`、`assets/bridge/` 或升级 GeckoView 后要重测：
 

@@ -69,6 +69,26 @@ class UpdaterTest {
         assertFalse(part.exists())
     }
 
+    private fun manifest(sha256: String, size: Long) =
+        """{"versionCode":4,"versionName":"1.3","files":{"arm64-v8a":{"apk":"a.apk","sha256":"$sha256","size":$size}}}"""
+
+    @Test
+    fun manifestIsChecked() {
+        val sha256 = "ab".repeat(32)
+        assertEquals(sha256, Updater.parse(manifest(sha256.uppercase(), 100), listOf("arm64-v8a")).sha256)
+        for ((hash, size) in listOf("" to 100L, "../a" to 100L, sha256 to 0L, sha256 to -1L, sha256 to (1L shl 40)))
+            assertThrows(IllegalArgumentException::class.java) { Updater.parse(manifest(hash, size), listOf("arm64-v8a")) }
+        assertThrows(IOException::class.java) { Updater.parse(manifest(sha256, 100), listOf("x86")) }
+    }
+
+    @Test
+    fun saysHowMuchSpaceIsMissing() {
+        val mb = 1L shl 20
+        assertEquals(null, Updater.shortage(90 * mb, 0, 360 * mb))
+        assertEquals("手表空间不够，还差 60.0 MB", Updater.shortage(90 * mb, 0, 300 * mb))
+        assertEquals(null, Updater.shortage(90 * mb, 60 * mb, 300 * mb))
+    }
+
     @Test
     fun readsWhereThePieceStarts() {
         assertEquals(100L, Updater.rangeStart("bytes 100-199/500"))

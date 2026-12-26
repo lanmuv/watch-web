@@ -20,9 +20,16 @@ internal object Updater {
 
     class Release(val code: Long, val name: String, val notes: String, val apk: String, val sha256: String, val size: Long)
 
-    /** 正在下载时的百分比 */
-    @Volatile var progress: Int? = null
+    class Progress(val done: Long, val total: Long) {
+        override fun toString() = "${done * 100 / total}% · ${Downloads.size(done)} / ${Downloads.size(total)}"
+    }
+
+    /** 没有在下载时是 null */
+    @Volatile var progress: Progress? = null
         private set
+
+    /** 防止错误的清单把手表存储写满 */
+    private const val MAX_SIZE = 200L shl 20
 
     fun version(context: Context): Pair<Long, String> =
         context.packageManager.getPackageInfo(context.packageName, 0).let { it.longVersionCode to it.versionName.orEmpty() }
@@ -33,7 +40,11 @@ internal object Updater {
         val file = files.getJSONObject(abis.firstOrNull(files::has) ?: throw IOException("没有适合这块手表的安装包"))
         val apk = file.getString("apk")
         require(Regex("[\\w.-]+\\.apk").matches(apk)) { "安装包名字不对" }
-        return Release(root.getLong("versionCode"), root.getString("versionName"), root.optString("notes"), apk, file.getString("sha256"), file.getLong("size"))
+        val sha256 = file.getString("sha256").lowercase()
+        require(Regex("[0-9a-f]{64}").matches(sha256)) { "更新信息里的校验值不对" }
+        val size = file.getLong("size")
+        require(size in 1..MAX_SIZE) { "更新信息里的安装包大小不对" }
+        return Release(root.getLong("versionCode"), root.getString("versionName"), root.optString("notes"), apk, sha256, size)
     }
 
     fun check(onResult: (Result<Release>) -> Unit) = background(onResult) {
@@ -42,7 +53,7 @@ internal object Updater {
 
     fun download(context: Context, release: Release, onResult: (Result<File>) -> Unit) {
         if (progress != null) return
-        progress = 0
+        progress = Progress(0, release.size)
         val folder = File(context.cacheDir, "update").apply { mkdirs() }
         val file = File(folder, release.apk)
         val part = File(folder, "${release.sha256}.part")
@@ -51,7 +62,8 @@ internal object Updater {
         Lifetime.hold(this)
         background<File>({ progress = null; Lifetime.release(app, this); onResult(it) }) {
             if (file.exists() && digest(file) == release.sha256) return@background file
-            fetchAll(part, release.size, { progress = it }) { from -> open(BASE + release.apk, from) }
+            shortage(release.size, part.length(), folder.usableSpace)?.let { throw IOException(it) }
+            fetchAll(part, release.size, { progress = Progress(it, release.size) }) { from -> open(BASE + release.apk, from) }
             if (digest(part) != release.sha256) {
                 part.delete()
                 throw IOException("安装包校验不对，已删除，请重新下载")
@@ -59,6 +71,12 @@ internal object Updater {
             if (!part.renameTo(file)) throw IOException("存不下来")
             file
         }
+    }
+
+    /** 空间不够时的说明，够用返回 null。安装时系统还要复制一份并解开，所以要留出几倍的地方 */
+    fun shortage(size: Long, done: Long, free: Long): String? {
+        val need = size * 4 - done - free
+        return if (need > 0) "手表空间不够，还差 ${Downloads.size(need)}" else null
     }
 
     /** 服务器给的一段内容。[start] 是它从文件的哪里开始 */
@@ -71,7 +89,7 @@ internal object Updater {
      * 下载到 [part] 有 [size] 那么长，已有的部分不重复下。
      * 断开、提前结束、给错位置都接着试；连着几次没有明显进展就放弃，下好的部分留着。
      */
-    fun fetchAll(part: File, size: Long, onProgress: (Int) -> Unit, pause: Long = 2000, open: (from: Long) -> Piece) {
+    fun fetchAll(part: File, size: Long, onProgress: (Long) -> Unit, pause: Long = 2000, open: (from: Long) -> Piece) {
         var failures = 0
         // 服务器不支持续传时每次都从头给，只有超过以前的最长长度才算进展
         var best = part.length()
@@ -91,7 +109,7 @@ internal object Updater {
         }
     }
 
-    private fun fetch(part: File, size: Long, onProgress: (Int) -> Unit, open: (Long) -> Piece) {
+    private fun fetch(part: File, size: Long, onProgress: (Long) -> Unit, open: (Long) -> Piece) {
         val from = part.length()
         val piece = open(from)
         piece.input.use { input ->
@@ -112,7 +130,7 @@ internal object Updater {
                         throw TooLong()
                     }
                     output.write(buffer, 0, n)
-                    onProgress((length * 100 / size).toInt())
+                    onProgress(length)
                 }
             }
         }

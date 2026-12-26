@@ -1,6 +1,6 @@
 #!/bin/sh
 # 开发机上执行：把构建服务器上的安装包和 web.json 发布到对象存储。
-# 用法：scripts/release.sh "更新说明"    先用 scripts/build.sh 构建
+# 用法：scripts/release.sh "更新说明"    先用 scripts/sign.sh 签名
 set -e
 cd "$(dirname "$0")/.."
 VC=$(grep '^versionCode=' web.properties | cut -d= -f2)
@@ -8,12 +8,12 @@ VN=$(grep '^versionName=' web.properties | cut -d= -f2)
 printf '%s' "${1:-}" | ~/bsh "VC='$VC' VN='$VN' sh -c '$(cat <<'S'
 set -e
 cat > /tmp/watch-web-notes.txt
-OUT=/root/watch-web-build/build/outputs/apk
+OUT=/root/watch-web-out
 BT=$(ls -d /opt/android-sdk/build-tools/* | sort -V | tail -1)
 DEST=rains3b:mumu/wristweb
 for f in arm64 arm32; do
-  APK=$OUT/$f/release/wristweb-$f-release.apk
-  [ -f "$APK" ] || { echo "找不到 $APK，先构建"; exit 1; }
+  APK=$OUT/wristweb-$f.apk
+  [ -f "$APK" ] || { echo "找不到 $APK，先签名"; exit 1; }
   B=$("$BT/aapt2" dump badging "$APK" | head -1 | tr "\047" "\042")
   for want in "name=\"com.wristweb\"" "versionCode=\"$VC\"" "versionName=\"$VN\""; do
     echo "$B" | grep -Fq "$want" || { echo "安装包不符（$want）：$B"; exit 1; }
@@ -25,13 +25,13 @@ import hashlib, json, sys
 vc, vn, out = sys.argv[1:]
 files = {}
 for flavor, abi in (("arm64", "arm64-v8a"), ("arm32", "armeabi-v7a")):
-    data = open(f"{out}/{flavor}/release/wristweb-{flavor}-release.apk", "rb").read()
+    data = open(f"{out}/wristweb-{flavor}.apk", "rb").read()
     files[abi] = {"apk": f"wristweb-{vn}-{flavor}.apk", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
 print(json.dumps({"versionCode": int(vc), "versionName": vn, "files": files,
                   "notes": open("/tmp/watch-web-notes.txt").read()}, ensure_ascii=False))
 P
 # 清单最后传
-for f in arm64 arm32; do rclone copyto "$OUT/$f/release/wristweb-$f-release.apk" "$DEST/wristweb-$VN-$f.apk"; done
+for f in arm64 arm32; do rclone copyto "$OUT/wristweb-$f.apk" "$DEST/wristweb-$VN-$f.apk"; done
 rclone copyto /tmp/watch-web.json "$DEST/web.json"
 cat /tmp/watch-web.json
 S

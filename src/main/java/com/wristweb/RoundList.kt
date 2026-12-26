@@ -1,4 +1,4 @@
-package com.wristweb.browser
+package com.wristweb
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -17,14 +17,17 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import com.wristweb.Colors
-import com.wristweb.dp
 import kotlin.math.abs
 import kotlin.math.sqrt
 
+/** 表冠能滚动的页面 */
+internal interface Scrollable {
+    fun scrollBy(px: Int)
+}
+
 /** 圆屏上的一页列表：靠近上下边缘的卡片跟着圆弧缩小，右边是弧形的滚动条。[onSwipeBack] 不为空时可以右滑返回 */
 @SuppressLint("ViewConstructor")
-internal class RoundList(context: Context, private val onSwipeBack: (() -> Unit)?) : FrameLayout(context) {
+internal class RoundList(context: Context, private val onSwipeBack: (() -> Unit)?) : FrameLayout(context), Scrollable {
 
     private val list = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -49,6 +52,12 @@ internal class RoundList(context: Context, private val onSwipeBack: (() -> Unit)
     /** 重新生成列表后要回到原来的位置，这时还没有排版 */
     var startAt = 0
     val position get() = scroller.scrollY
+
+    /** 每一项的标题最多几行 */
+    var titleLines = 1
+
+    /** 排版后把这一项放到屏幕中间 */
+    private var centered: View? = null
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -78,13 +87,28 @@ internal class RoundList(context: Context, private val onSwipeBack: (() -> Unit)
         postDelayed({ if (isShown) if (touching) later(refresh) else refresh() }, 1000)
     }
 
-    fun scrollBy(px: Int) = scroller.scrollBy(0, px)
+    override fun scrollBy(px: Int) = scroller.scrollBy(0, px)
 
     // ---- 内容 ----
 
     fun title(text: String) = label(text, 16f, Color.WHITE, bold = true)
     fun section(text: String) = label(text, 12f, Colors.accent)
     fun note(text: String) = label(text, 12f, Colors.DIM)
+
+    /** 放一个自己做的控件，宽度占满一行 */
+    fun view(view: View) = list.addView(view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(6) })
+
+    val count get() = list.childCount
+
+    /** 只留前面 [count] 项，后面的重新添加 */
+    fun trimTo(count: Int) {
+        if (list.childCount > count) list.removeViews(count, list.childCount - count)
+    }
+
+    /** 打开时让刚添加的这一项在屏幕中间 */
+    fun centerLast() {
+        centered = list.getChildAt(list.childCount - 1)
+    }
 
     private fun label(text: String, size: Float, color: Int, bold: Boolean = false) {
         val view = TextView(context).apply {
@@ -154,6 +178,7 @@ internal class RoundList(context: Context, private val onSwipeBack: (() -> Unit)
         lines.addView(
             line(title, 14f, text).apply {
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = titleLines
                 if (icon == 0 && subtitle.isNullOrEmpty()) gravity = Gravity.CENTER
             },
         )
@@ -179,6 +204,10 @@ internal class RoundList(context: Context, private val onSwipeBack: (() -> Unit)
         if (startAt > 0) {
             scroller.scrollTo(0, startAt)
             startAt = 0
+        }
+        centered?.let {
+            centered = null
+            scroller.scrollTo(0, (it.top + it.bottom - height) / 2)
         }
         shape()
     }

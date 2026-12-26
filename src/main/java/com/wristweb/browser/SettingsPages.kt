@@ -1,13 +1,17 @@
 package com.wristweb.browser
 
+import android.widget.TextView
 import android.widget.Toast
 import com.wristweb.Colors
 import com.wristweb.R
+import com.wristweb.RoundList
 import com.wristweb.kernel.Engine
 import com.wristweb.kernel.Plugins
 import com.wristweb.kernel.Profile
 import com.wristweb.kernel.enabledByUser
+import com.wristweb.kernel.main
 import org.mozilla.geckoview.WebExtension
+import java.io.IOException
 
 internal fun BrowserActivity.settingsPage() = list("设置") {
     item("外观", icon = R.drawable.ic_brush) { push { lookPage() } }
@@ -53,13 +57,54 @@ private fun BrowserActivity.browsingPage() = list("浏览") {
 private fun BrowserActivity.advancedPage() = list("高级") {
     switch("运行网页脚本", library.javascript, R.drawable.ic_javascript, "很多网页需要") { library.javascript = it; reopen(); refresh() }
     item("清除浏览数据", "历史、标签页、登录和缓存", R.drawable.ic_cleaning_services) {
-        confirm("清除浏览数据？", "网站都会退出登录。收藏、离线网页和下载的文件会保留", "清除") {
-            library.clearHistory()
-            closeAllTabs()
-            Engine.clearData(this@advancedPage, Profile.BROWSER)
-            Toast.makeText(this@advancedPage, "已清除", Toast.LENGTH_SHORT).show()
+        confirm("清除浏览数据？", "网站都会退出登录。收藏、离线网页和下载的文件会保留", "清除", then = { clearEverything() }) {}
+    }
+}
+
+/** 要清除的一项。[done] 为 null 时还没清完，否则是出错原因，空字符串是清掉了 */
+private class Cleaning(val name: String, private val clear: (onDone: (error: String?) -> Unit) -> Unit) {
+    var done: String? = null
+        private set
+
+    fun start(onChange: () -> Unit) {
+        done = null
+        clear {
+            done = it.orEmpty()
+            onChange()
+        }
+        onChange()
+    }
+}
+
+/** 三样分别清，每一样真的清掉了才说清掉了，没清掉的可以单独重试 */
+private fun BrowserActivity.clearEverything() {
+    fun reason(error: Throwable) = error.message ?: "写不进去"
+    val jobs = listOf(
+        // 先关网页，免得它又写进新的数据
+        Cleaning("标签页") { done -> closeAllTabs { error -> main.post { done(error?.let(::reason)) } } },
+        Cleaning("历史记录") { done ->
+            background({ if (!library.clearHistory()) throw IOException("手表存储写不进去") }) { done(it.exceptionOrNull()?.let(::reason)) }
+        },
+        Cleaning("网站登录和缓存") { done -> Engine.clearData(this, Profile.BROWSER, done) },
+    )
+    fun update() {
+        if (!isDestroyed) refresh()
+    }
+    push {
+        list("清除浏览数据") {
+            jobs.forEach { job ->
+                val error = job.done
+                when {
+                    error == null -> item(job.name, "正在清除…", R.drawable.ic_cleaning_services) {}
+                    error.isEmpty() -> item(job.name, "已清除", R.drawable.ic_check) {}
+                    else -> item(job.name, "没有清掉，点这里重试", R.drawable.ic_refresh, RoundList.Style.BUTTON) { job.start(::update) }
+                }
+            }
+            jobs.firstNotNullOfOrNull { it.done?.ifEmpty { null } }?.let { note("原因：$it") }
+            if (jobs.all { it.done == "" }) note("全部清除完了")
         }
     }
+    jobs.forEach { it.start(::update) }
 }
 
 // ---- 更新 ----
@@ -69,11 +114,15 @@ private var release: Result<Updater.Release>? = null
 private fun BrowserActivity.updatePage(): RoundList {
     val (code, name) = Updater.version(this)
     val found = release?.getOrNull()
+    val progress = Updater.progress
+    var line: TextView? = null
     val page = list("更新") {
         note("当前版本 $name")
-        val progress = Updater.progress
         when {
-            progress != null -> item("正在下载 $progress%", "退出浏览器会暂停", R.drawable.ic_system_update) {}
+            progress != null -> {
+                line = progressItem("正在下载", progress.toString(), R.drawable.ic_system_update) {}
+                note("中断了会留着已经下载的部分，下次接着下")
+            }
             found == null || found.code <= code -> {
                 item("检查更新", icon = R.drawable.ic_refresh, style = RoundList.Style.BUTTON) {
                     Toast.makeText(this@updatePage, "正在检查…", Toast.LENGTH_SHORT).show()
@@ -97,7 +146,12 @@ private fun BrowserActivity.updatePage(): RoundList {
             }
         }
     }
-    if (Updater.progress != null) page.later(::refresh)
+    // 只改进度那一行，下完了才重画
+    if (progress != null) page.everySecond {
+        val now = Updater.progress
+        if (now != null) line?.text = now.toString() else page.later(::refresh)
+        now != null
+    }
     return page
 }
 
@@ -119,24 +173,41 @@ private const val STORE = "https://addons.mozilla.org/zh-CN/android/"
 /** 读取插件要等内核启动，读完后重画 */
 private var plugins: List<WebExtension>? = null
 
-private fun BrowserActivity.reloadPlugins() = Engine.whenInstalled {
+private var pluginError: String? = null
+
+private fun BrowserActivity.reloadPlugins() = Engine.whenInstalled(
+    onFail = {
+        pluginError = it
+        if (!isDestroyed) refresh()
+    },
+) {
     Plugins.list {
         plugins = it
         if (!isDestroyed) refresh()
     }
 }
 
+private fun BrowserActivity.loadPlugins() {
+    plugins = null
+    pluginError = null
+    Engine.start(this)
+    reloadPlugins()
+}
+
 internal fun BrowserActivity.openPlugins() {
     plugins = null
+    pluginError = null
     push { pluginsPage() }
+    loadPlugins()
 }
 
 private fun BrowserActivity.pluginsPage(): RoundList {
-    if (plugins == null) {
-        Engine.start(this)
-        reloadPlugins()
-    }
     return list("插件管理") {
+        val error = pluginError
+        if (error != null) {
+            note(error)
+            return@list item("重试", icon = R.drawable.ic_refresh, style = RoundList.Style.BUTTON) { loadPlugins(); refresh() }
+        }
         val installed = plugins ?: return@list note("正在启动网页内核…")
         installed.forEach { plugin ->
             item(plugin.metaData.name.orEmpty(), if (plugin.enabledByUser) "已启用" else "已停用", R.drawable.ic_extension) {

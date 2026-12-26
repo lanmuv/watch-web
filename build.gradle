@@ -66,6 +66,7 @@ android {
 def gecko = versions.getProperty('gecko')
 dependencies {
     implementation 'androidx.core:core:1.19.1' // FileProvider，内核本来就带着这个版本
+    implementation 'com.google.zxing:core:3.5.3' // 只用来生成二维码
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
     arm64Implementation "org.mozilla.geckoview:geckoview-arm64-v8a:$gecko"

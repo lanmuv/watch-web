@@ -33,5 +33,17 @@ internal object Address {
         }
     }
 
+    /** 手表以外的设备也能打开的网址，局域网和本机的不算 */
+    fun isPublic(url: String) = isWeb(url) && !LOCAL.matches(url.substringAfter("://")) && '.' in host(url) && !host(url).substringBefore(':').endsWith(".local", true)
+
+    /** 输入时的候选：名字或网址里含有 [text] 的收藏和历史，收藏在前 */
+    fun suggest(text: String, favorites: List<Bookmark>, history: List<Bookmark>): List<Bookmark> {
+        val word = text.trim()
+        if (word.isEmpty()) return emptyList()
+        return (favorites + history).distinctBy { it.url }
+            .filter { it.title.contains(word, true) || it.url.substringAfter("://").contains(word, true) }
+            .take(6)
+    }
+
     fun host(url: String) = url.substringAfter("://").substringBefore('/').substringBefore('?').removePrefix("www.")
 }

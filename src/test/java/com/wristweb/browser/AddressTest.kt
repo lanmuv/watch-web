@@ -2,6 +2,7 @@ package com.wristweb.browser
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AddressTest {
@@ -27,6 +28,24 @@ class AddressTest {
     fun onlyWebAddressesAreAccepted() {
         for (url in listOf("javascript:alert(1)", "file:///sdcard/a", "content://a/b", "about:config", "intent://a", "http://"))
             assertFalse(url, Address.isWeb(url))
+    }
+
+    @Test
+    fun onlyPublicAddressesGoToThePhone() {
+        assertTrue(Address.isPublic("https://a.com/x?y=1"))
+        for (url in listOf("http://192.168.1.2/", "http://localhost:80/", "http://nas/", "http://nas.local:5000/", "http://[::1]/", "about:blank"))
+            assertFalse(url, Address.isPublic(url))
+    }
+
+    @Test
+    fun suggestsFavoritesFirstWithoutRepeats() {
+        val a = Bookmark("https://a.com", "新闻")
+        val b = Bookmark("https://news.b.com", "B")
+        assertEquals(listOf(b, a), Address.suggest("NEWS", listOf(b), listOf(b, a.copy(title = "news"))).map { if (it.url == a.url) a else it })
+        assertEquals(listOf(a), Address.suggest(" 新 ", listOf(b), listOf(a)))
+        assertTrue(Address.suggest(" ", listOf(b), listOf(a)).isEmpty())
+        assertTrue(Address.suggest("https", listOf(b), listOf(a)).isEmpty())
+        assertEquals(6, Address.suggest("x", emptyList(), List(20) { Bookmark("https://x.com/$it", "") }).size)
     }
 
     @Test
