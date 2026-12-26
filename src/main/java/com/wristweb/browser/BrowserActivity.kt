@@ -31,12 +31,15 @@ import com.wristweb.kernel.Page
 import com.wristweb.kernel.PageSource
 import com.wristweb.kernel.Plugins
 import com.wristweb.kernel.Profile
+import com.wristweb.kernel.main
 import com.wristweb.pill
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
 import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * 浏览器。底下是网页，上面盖着一层层的列表页（首页、菜单、设置……）。
@@ -78,8 +81,10 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         super.onCreate(savedInstanceState)
         Colors.load(this)
         library = Library(this)
-        tabs = Tabs(this)
-        offline = Offline(this)
+        // 上一个界面的标签页可能还没写完
+        disk.submit {}.get()
+        tabs = Tabs(File(filesDir, "tabs.json"), disk) { main.post(::warnUnsaved) }
+        offline = Offline(File(filesDir, "offline"))
         Downloads.cleanUp(this)
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         clock = Clock(this)
@@ -132,6 +137,15 @@ internal class BrowserActivity : Activity(), Plugins.Host {
 
     internal fun applyLook() = Engine.setLook(library.fontScale, library.dark)
 
+    private var warned = false
+
+    /** 每次保存都会失败，只说一次 */
+    private fun warnUnsaved() {
+        if (warned || isDestroyed) return
+        warned = true
+        toast("手表存储满了或者写不进去，标签页没有保存")
+    }
+
     internal fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
     // ---- 标签页 ----
@@ -156,7 +170,10 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         tabs.clear()
     }
 
-    internal fun openOffline(page: Offline.Saved) = open(Document(page.file.readBytes(), Page.HTML), page.title)
+    internal fun openOffline(page: Offline.Saved) {
+        val html = runCatching { page.file.readBytes() }.getOrNull() ?: return toast("这份离线网页读不出来了")
+        open(Document(html, Page.HTML), page.title)
+    }
 
     private fun open(document: Document, title: String) {
         clearLayers()
@@ -181,9 +198,12 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         val tab = tab
         val page = page
         if (tab != null && page != null) {
-            tab.state = page.state()
-            if (Address.isWeb(page.url)) tab.url = page.url
-            if (pageTitle.isNotBlank()) tab.title = pageTitle
+            tabs.update(
+                tab,
+                url = if (Address.isWeb(page.url)) page.url else tab.url,
+                title = pageTitle.ifBlank { tab.title },
+                state = page.state(),
+            )
         }
         tabs.save()
     }
@@ -374,10 +394,13 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         val title = pageTitle.ifBlank { Address.host(url) }
         toast("正在保存…")
         page.snapshot { html ->
-            if (html == null) toast("没有保存成功，等网页加载完再试")
-            else runCatching { offline.save(title, url, html) }
-                .onSuccess { toast("已保存，在首页的「离线网页」里看") }
-                .onFailure { toast("存不下来：${it.message}") }
+            if (html == null) return@snapshot toast("没有保存成功，等网页加载完再试")
+            disk.execute {
+                val error = runCatching { offline.save(title, url, html) }.exceptionOrNull()
+                main.post {
+                    if (!isDestroyed) toast(if (error == null) "已保存，在首页的「离线网页」里看" else "存不下来：${error.message}")
+                }
+            }
         }
     }
 
@@ -664,6 +687,8 @@ internal class BrowserActivity : Activity(), Plugins.Host {
     }
 
     private companion object {
+        /** 写文件都在这里依次进行，不卡界面 */
+        val disk: ExecutorService = Executors.newSingleThreadExecutor()
         const val TAB = "tab"
         const val APK = "application/vnd.android.package-archive"
         val FONTS = listOf(1f to "标准", 1.25f to "大", 1.5f to "特大", 0.85f to "小")

@@ -14,6 +14,7 @@ import com.wristweb.kernel.Engine
 import com.wristweb.kernel.Page
 import com.wristweb.kernel.PageSource
 import com.wristweb.kernel.Profile
+import com.wristweb.kernel.ViewOptions
 import com.wristweb.kernel.main
 import org.json.JSONTokener
 import java.util.UUID
@@ -30,6 +31,8 @@ internal class PageRequest(
     val sourceRegex: Regex?,
     val overrideRegex: Regex?,
     val title: String,
+    /** 点「完成」时要不要网页源码 */
+    val needBody: Boolean,
     private val replyTo: Messenger,
 ) {
     /** 打开 [PageActivity] 时凭它找到这个请求 */
@@ -46,13 +49,7 @@ internal class PageRequest(
     }
 
     fun send(what: Int, fill: Bundle.() -> Unit) {
-        val message = Message.obtain(null, what)
-        message.data = Bundle().apply {
-            putInt(Protocol.ID, id)
-            fill()
-        }
-        // 对方已经退出就不用答复了
-        runCatching { replyTo.send(message) }
+        post(replyTo, id, what, fill)
     }
 
     private fun answer(fill: Bundle.() -> Unit) {
@@ -72,6 +69,24 @@ internal class PageRequest(
     fun fail(reason: String) = answer { putString(Protocol.ERROR, reason) }
 
     companion object {
+        fun post(replyTo: Messenger, id: Int, what: Int, fill: Bundle.() -> Unit) {
+            val message = Message.obtain(null, what)
+            val data = Bundle().apply {
+                putInt(Protocol.ID, id)
+                fill()
+            }
+            message.data = data
+            // 对方已经退出就不用答复了
+            runCatching { replyTo.send(message) }
+            data.closeTexts()
+        }
+
+        /** 不把规则写进原因：里面可能有账号。写错的规则只影响这一个请求 */
+        private fun Bundle.rule(key: String, name: String) = getString(key)?.let { text ->
+            runCatching { text.toRegex() }.getOrElse { throw IllegalArgumentException("书源的${name}规则写错了") }
+        }
+
+        /** 内容不对时抛出 [IllegalArgumentException] */
         fun from(client: Client, what: Int, data: Bundle, replyTo: Messenger): PageRequest {
             val headers = data.getBundle(Protocol.HEADERS)
             val profile = when {
@@ -90,13 +105,16 @@ internal class PageRequest(
                     userAgent = data.getString(Protocol.USER_AGENT),
                     cookies = data.getString(Protocol.COOKIES),
                     cookieDomain = data.getString(Protocol.COOKIE_DOMAIN),
+                    clearCookies = data.getStringArrayList(Protocol.CLEAR_COOKIES).orEmpty(),
+                    options = ViewOptions(javascript = data.getBoolean(Protocol.SCRIPTS, true)),
                 ),
                 js = data.takeText(Protocol.JS),
                 delay = data.getLong(Protocol.DELAY),
                 maxWait = data.getLong(Protocol.MAX_WAIT),
-                sourceRegex = data.getString(Protocol.SOURCE_REGEX)?.toRegex(),
-                overrideRegex = data.getString(Protocol.OVERRIDE_REGEX)?.toRegex(),
+                sourceRegex = data.rule(Protocol.SOURCE_REGEX, "嗅探"),
+                overrideRegex = data.rule(Protocol.OVERRIDE_REGEX, "跳转"),
                 title = data.getString(Protocol.TITLE).orEmpty(),
+                needBody = data.getBoolean(Protocol.NEED_BODY, true),
                 replyTo = replyTo,
             )
         }
@@ -121,7 +139,12 @@ class WebService : Service() {
     private fun handle(client: Client, message: Message) {
         if (message.what == Protocol.CANCEL) return cancel(client, message.data.getInt(Protocol.ID))
         if (message.what != Protocol.RENDER && message.what != Protocol.OPEN) return
-        val request = PageRequest.from(client, message.what, message.data, message.replyTo ?: return)
+        val replyTo = message.replyTo ?: return
+        val request = try {
+            PageRequest.from(client, message.what, message.data, replyTo)
+        } catch (e: IllegalArgumentException) {
+            return PageRequest.post(replyTo, message.data.getInt(Protocol.ID), Protocol.RESULT) { putString(Protocol.ERROR, e.message) }
+        }
         if (client.guarded && !request.source.url.startsWith("http", true)) return request.fail("网址无效")
         request.whenClientDies { cancel(client, request.id) }
         if (message.what == Protocol.RENDER) {
@@ -183,6 +206,8 @@ internal class RenderJob(service: WebService, val request: PageRequest, private 
 
     private val page = Page(service, request.source, background = true)
     private var finished = false
+    /** 结果有了，正在读 Cookie */
+    private var succeeded = false
     private var retry = 0
     private var scriptError = ""
     private val sniffing = request.sourceRegex != null || request.overrideRegex != null
@@ -197,6 +222,7 @@ internal class RenderJob(service: WebService, val request: PageRequest, private 
             (request.overrideRegex?.matches(url) == true).also { if (it) succeed(request.source.url, url) }
         }
         page.onStop = { evaluateAfter(100 + request.delay) }
+        page.onCookiesCleared = { request.send(Protocol.COOKIES_CLEARED) {} }
         if (request.sourceRegex != null) {
             page.onRequest = { url -> if (!finished && request.sourceRegex.matches(url)) succeed(request.source.url, url) }
         }
@@ -213,16 +239,17 @@ internal class RenderJob(service: WebService, val request: PageRequest, private 
         if (finished) return
         if (sniffing) {
             // 只是触发网页去加载资源，结果从请求地址里等
-            request.js?.takeIf { it.isNotEmpty() }?.let { js -> page.eval(js) { _, _ -> } }
+            request.js?.takeIf { it.isNotEmpty() }?.let { js -> page.eval(js) {} }
             return
         }
-        page.eval(request.js?.ifEmpty { null } ?: OUTER_HTML) { json, error ->
-            error?.let { scriptError = "：$it" }
+        page.eval(request.js?.ifEmpty { null } ?: OUTER_HTML) { answer ->
+            answer.error?.let { scriptError = "：$it" }
             if (finished) return@eval
-            val text = decode(json)
+            val text = decode(answer.json)
             when {
                 !text.isNullOrEmpty() -> succeed(page.url, text)
-                retry++ > 30 -> {
+                // 后面还有别的网页在排队，写错的脚本不用反复试
+                answer.broken || retry++ > 30 -> {
                     request.fail("网页脚本没有给出结果$scriptError")
                     finish()
                 }
@@ -232,7 +259,8 @@ internal class RenderJob(service: WebService, val request: PageRequest, private 
     }
 
     private fun succeed(url: String, body: String) {
-        if (finished) return
+        if (finished || succeeded) return
+        succeeded = true
         page.cookies { cookies ->
             request.succeed(url, body, cookies, page.redirected)
             finish()

@@ -1,10 +1,17 @@
 package com.wristweb.browser
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class DownloadsTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
     private fun name(url: String, disposition: String? = null, type: String? = null) =
         Downloads.fileName(url, buildMap { disposition?.let { put("Content-Disposition", it) }; type?.let { put("content-type", it) } })
 
@@ -38,6 +45,17 @@ class DownloadsTest {
         assertEquals(2L, release.code)
         assertThrows(Exception::class.java) { Updater.parse(manifest.format("a.apk"), listOf("arm64-v8a")) }
         assertThrows(Exception::class.java) { Updater.parse(manifest.format("../a.apk"), listOf("armeabi-v7a")) }
+    }
+
+    @Test
+    fun anyFileNameSurvivesCleaningUp() {
+        val folder = File(folder.root, "Download").apply { mkdirs() }
+        File(folder, "notes.part").writeText("a")
+        val half = File(this.folder.root, "downloading").apply { mkdirs() }.resolve("half.zip").apply { writeText("b") }
+        assertEquals(listOf("notes.part"), Downloads.files(folder).map { it.name })
+        Downloads.cleanUp(folder)
+        assertEquals(listOf("notes.part"), Downloads.files(folder).map { it.name })
+        assertFalse(half.exists())
     }
 
     @Test

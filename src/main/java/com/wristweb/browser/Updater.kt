@@ -6,7 +6,9 @@ import com.wristweb.Lifetime
 import com.wristweb.kernel.main
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -49,18 +51,7 @@ internal object Updater {
         Lifetime.hold(this)
         background<File>({ progress = null; Lifetime.release(app, this); onResult(it) }) {
             if (file.exists() && digest(file) == release.sha256) return@background file
-            var failures = 0
-            while (part.length() < release.size) {
-                val before = part.length()
-                try {
-                    fetch(release, part)
-                } catch (e: IOException) {
-                    // 有进展就一直续传，连着几次一点没下到才放弃
-                    failures = if (part.length() > before) 0 else failures + 1
-                    if (failures >= 4) throw e
-                    Thread.sleep(2000)
-                }
-            }
+            fetchAll(part, release.size, { progress = it }) { from -> open(BASE + release.apk, from) }
             if (digest(part) != release.sha256) {
                 part.delete()
                 throw IOException("安装包校验不对，已删除，请重新下载")
@@ -70,26 +61,80 @@ internal object Updater {
         }
     }
 
-    private fun fetch(release: Release, part: File) {
-        val connection = connect(BASE + release.apk, from = part.length())
-        // 服务器不支持续传时会从头给
-        val append = connection.responseCode == HttpURLConnection.HTTP_PARTIAL
-        connection.inputStream.use { input ->
-            java.io.FileOutputStream(part, append).use { output ->
+    /** 服务器给的一段内容。[start] 是它从文件的哪里开始 */
+    class Piece(val start: Long, val input: InputStream)
+
+    /** 比声明的还长，重试也不会对 */
+    class TooLong : Exception("安装包比声明的大，已停止下载")
+
+    /**
+     * 下载到 [part] 有 [size] 那么长，已有的部分不重复下。
+     * 断开、提前结束、给错位置都接着试；连着几次没有明显进展就放弃，下好的部分留着。
+     */
+    fun fetchAll(part: File, size: Long, onProgress: (Int) -> Unit, pause: Long = 2000, open: (from: Long) -> Piece) {
+        var failures = 0
+        // 服务器不支持续传时每次都从头给，只有超过以前的最长长度才算进展
+        var best = part.length()
+        while (part.length() < size) {
+            val error = try {
+                fetch(part, size, onProgress, open)
+                IOException("服务器没有给完整的安装包")
+            } catch (e: IOException) {
+                e
+            }
+            val length = part.length()
+            if (length >= size) return
+            failures = if (length - best >= MIN_PROGRESS) 0 else failures + 1
+            best = maxOf(best, length)
+            if (failures >= 4) throw error
+            Thread.sleep(pause)
+        }
+    }
+
+    private fun fetch(part: File, size: Long, onProgress: (Int) -> Unit, open: (Long) -> Piece) {
+        val from = part.length()
+        val piece = open(from)
+        piece.input.use { input ->
+            if (piece.start != from && piece.start != 0L) {
+                // 接不上，下次从头要
+                part.delete()
+                throw IOException("服务器给的位置不对")
+            }
+            var length = piece.start
+            FileOutputStream(part, piece.start > 0).use { output ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buffer)
                     if (n < 0) break
+                    length += n
+                    if (length > size) {
+                        part.delete()
+                        throw TooLong()
+                    }
                     output.write(buffer, 0, n)
-                    progress = (part.length() * 100 / release.size).toInt()
+                    onProgress((length * 100 / size).toInt())
                 }
             }
         }
     }
 
+    private fun open(url: String, from: Long): Piece {
+        val connection = connect(url, from)
+        val start = if (connection.responseCode != HttpURLConnection.HTTP_PARTIAL) 0
+        else rangeStart(connection.getHeaderField("Content-Range")) ?: from
+        return Piece(start, connection.inputStream)
+    }
+
+    fun rangeStart(header: String?) = header?.let { Regex("bytes\\s+(\\d+)-").find(it) }?.groupValues?.get(1)?.toLongOrNull()
+
+    /** 一次连接至少要多下这么多才算有进展 */
+    private const val MIN_PROGRESS = 64L * 1024
+
     private fun connect(url: String, from: Long = 0) = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 15_000
         readTimeout = 15_000
+        // 压缩过的话长度对不上
+        setRequestProperty("Accept-Encoding", "identity")
         if (from > 0) setRequestProperty("Range", "bytes=$from-")
         if (responseCode !in 200..299) throw IOException("服务器返回 $responseCode")
     }

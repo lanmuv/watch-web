@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
+import android.widget.Toast
 import com.wristweb.kernel.Engine
 import com.wristweb.kernel.Page
 
@@ -45,6 +46,7 @@ class PageActivity : Activity() {
 
         val page = Page(this, request.source, background = false)
         this.page = page
+        page.onCookiesCleared = { request.send(Protocol.COOKIES_CLEARED) {} }
         page.onTitle = { if (it.isNotBlank()) frame.title.text = it }
         page.onLoading = { if (it) frame.onPageStarted() }
         page.onShown = frame::onPageShown
@@ -59,13 +61,23 @@ class PageActivity : Activity() {
         Engine.whenInstalled { if (!page.closed) frame.web.setSession(page.session) }
     }
 
+    private var completing = false
+
     private fun complete() {
         val page = page ?: return finish()
-        page.eval(RenderJob.OUTER_HTML) { json, _ ->
-            page.cookies { cookies ->
-                request?.succeed(page.url, RenderJob.decode(json).orEmpty(), cookies, page.redirected)
-                finish()
-            }
+        val request = request ?: return finish()
+        if (completing) return
+        completing = true
+        fun answer(body: String) = page.cookies { cookies ->
+            request.succeed(page.url, body, cookies, page.redirected)
+            finish()
+        }
+        if (!request.needBody) return answer("")
+        page.eval(RenderJob.OUTER_HTML, timeout = 10_000) {
+            val body = RenderJob.decode(it.json)
+            if (body != null) return@eval answer(body)
+            completing = false
+            Toast.makeText(this, "没有读到网页内容，等加载完再点一次「完成」", Toast.LENGTH_LONG).show()
         }
     }
 

@@ -21,15 +21,16 @@ internal object Engine {
     private var background: WebExtension.Port? = null
     private var waiting = mutableListOf<() -> Unit>()
     private var waitingBridge = mutableListOf<() -> Unit>()
-    private val replies = HashMap<Int, (String?) -> Unit>()
-    private var nextId = 0
+    private val replies = Replies<Answer>(REPLY_TIMEOUT)
 
     /** 网页区域占屏幕宽度的比例 */
     const val VIEW_WIDTH = 0.86f
 
-    /** 只有 [Profile.SCRIPTED] 的网页会触发：发出的每个请求地址；换上去的网页没有生效 */
-    var onRequest: ((String) -> Unit)? = null
-    var onReplaceFailed: (() -> Unit)? = null
+    /** 扩展的答复。[error] 不为 null 时没有办成，这时 [value] 没有意义 */
+    class Answer(val value: String?, val error: String? = null)
+
+    /** 正开着的 [Profile.SCRIPTED] 网页，按标识区分：几个可能同时开着，消息只交给对应的那个 */
+    val scripted = HashMap<String, Page>()
 
     /** 受限网页的主页面被扩展拦下了 */
     val onRefused = mutableSetOf<(url: String) -> Unit>()
@@ -121,10 +122,11 @@ internal object Engine {
     fun attach(session: GeckoSession, delegate: WebExtension.MessageDelegate) =
         session.webExtensionController.setMessageDelegate(bridge!!, delegate, "page")
 
-    fun ask(type: String, data: JSONObject = JSONObject(), onReply: (String?) -> Unit) {
-        val id = ++nextId
-        replies[id] = onReply
-        background?.postMessage(data.put("type", type).put("id", id))
+    /** [onReply] 一定会执行，而且只执行一次：扩展断开或者太久没有答复时带着原因 */
+    fun ask(type: String, data: JSONObject = JSONObject(), onReply: (Answer) -> Unit) {
+        val port = background ?: return onReply(Answer(null, "内置扩展没有运行"))
+        val id = replies.add(Answer(null, "内置扩展没有响应"), onReply = onReply)
+        port.postMessage(data.put("type", type).put("id", id))
     }
 
     private object BackgroundPort : WebExtension.MessageDelegate, WebExtension.PortDelegate {
@@ -139,15 +141,23 @@ internal object Engine {
         override fun onPortMessage(message: Any, port: WebExtension.Port) {
             val json = message as? JSONObject ?: return
             when (json.optString("type")) {
-                "request" -> onRequest?.invoke(json.optString("url"))
+                "request" -> scripted[json.optString("page")]?.onRequest?.invoke(json.optString("url"))
                 "refused" -> onRefused.toList().forEach { it(json.optString("url")) }
-                "replaceFailed" -> onReplaceFailed?.invoke()
-                "reply" -> replies.remove(json.optInt("id"))?.invoke(if (json.isNull("result")) null else json.optString("result"))
+                "replaceFailed" -> scripted[json.optString("page")]?.onReplaceFailed()
+                "reply" -> replies.answer(
+                    json.optInt("id"),
+                    Answer(if (json.isNull("result")) null else json.optString("result"), json.optString("error").ifEmpty { null }),
+                )
             }
         }
 
         override fun onDisconnect(port: WebExtension.Port) {
-            if (background === port) background = null
+            if (background !== port) return
+            background = null
+            // 之前问的不会再有答复
+            replies.failAll(Answer(null, "内置扩展断开了"))
         }
     }
+
+    private const val REPLY_TIMEOUT = 15_000L
 }

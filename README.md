@@ -24,7 +24,8 @@
   - `SCRIPTED`：给腕上阅读执行书源脚本，可读写 Cookie、替换内容、嗅探请求，能访问局域网。
   - `BROWSER`：桌面上的浏览器，数据单独一份。
   - `GUARDED_*`：网址不可信（AI 给的）时用，隐私模式，只能访问公网，关掉就清除。
-- `assets/bridge/`：内置扩展。`page.js` 在网页里执行脚本；`background.js` 按上面的分类处理请求。
+- `assets/bridge/`：内置扩展。`page.js` 在网页里执行脚本；`background.js` 按上面的分类处理请求。改了任何一个都要加大 `manifest.json` 里的版本号，否则升级安装后仍在用旧脚本。
+- `SCRIPTED` 的网页可能同时开着几个（显示着一个，后台又渲染一个），各有一个编号：第一次请求用请求头带给扩展，扩展据此认出标签页，换内容、嗅探、拦截跳转只对那一个标签生效。请求头在发出前去掉。
 - `WebService`、`PageActivity`、`Protocol`、`Client`：给别的应用用的服务。
 - `browser/`：浏览器界面，只用到 `kernel/` 和 `WebFrame`。`BrowserActivity` 底下是网页，上面盖着一层层的列表页（`RoundList`），各页的内容在 `Home.kt` 和 `SettingsPages.kt`。
 
@@ -33,6 +34,13 @@
 ## 给别的应用用
 
 目前是腕上阅读（`io.legado.app.watch.release`）和腕上AI（`com.wristai`）。约定写在 `Protocol.kt`，两边各有一份 `WebEngine.kt`，要一起改；不兼容时加大版本号，并调高它们的 `MIN_VERSION`。
+
+1.2（versionCode 3）起请求里可以多带几项，旧的调用方不带也照常工作：
+
+- `clearCookies`：调用方已经清掉登录的域名。打开网页前先清掉这里的，回 `COOKIES_CLEARED`；没清掉就报错，不带着旧登录打开。
+- `scripts`：为 false 时网页自己的脚本不运行。`needBody`：为 false 时点「完成」不取网页源码。
+- 答复里的 `cookies`：空字符串是没有 Cookie，不填是没有读到，调用方不能把后者当成退出登录。
+
 
 - 服务谁都能绑定，但每条消息都按 `Message.sendingUid` 核对包名和签名证书，名单在 `Client.kt`，对不上的直接丢弃。
 - 显示网页的 `PageActivity` 不导出，只能用服务发回的一次性 PendingIntent 打开。
@@ -53,6 +61,7 @@ Gecko 的扩展接口看不到 `contextId`，所以受限网页靠隐私模式�
 ```sh
 scripts/build.sh                 # arm64、arm32 正式包
 scripts/build.sh test X86        # 单元测试和模拟器用的包（Gecko 144，Mozilla 之后不再提供 x86）
+node --test src/test/bridge/bridge.test.mjs   # 内置扩展的测试，在本机跑，不用服务器
 scripts/release.sh "更新说明"    # 发布到对象存储，浏览器自己和两个应用都从 web.json 读取更新
 ```
 
@@ -65,9 +74,10 @@ scripts/release.sh "更新说明"    # 发布到对象存储，浏览器自己�
 改动 `kernel/`、`assets/bridge/` 或升级 GeckoView 后要重测：
 
 - 受限网页：直接打开、域名解析、服务器跳转、脚本跳转到内网和 localhost，以及图片、脚本、框架、fetch、WebSocket、Worker 等子请求，内网服务器都不应收到连接。同一个网页在浏览器里要能连上，否则说明测试本身没起作用。
-- 腕上阅读：渲染、替换网页、嗅探、拦截跳转、带回 Cookie，以及一个网页开着时再打开另一个。
+- 腕上阅读：渲染、替换网页、嗅探、拦截跳转、带回 Cookie，以及一个网页开着时再打开另一个（两个网址相同也要各拿各的内容）；书源清掉登录后，下一个网页不能再带着旧登录。
 - 其他应用或签名不对的应用调用时要被拒绝。
-- 浏览器：强制退出后恢复标签页；装上插件再离开，插件要停用。
+- 升级安装（不卸载）后再测一遍渲染，确认用的是新脚本。
+- 浏览器：强制退出后恢复标签页；下载到一半强制退出，已有的同名文件和别的 `.part` 文件都要还在；装上插件再离开，插件要停用。
 
 ## 许可证
 

@@ -119,12 +119,13 @@ private fun BrowserActivity.offlinePage() = list("离线网页") {
 }
 
 private fun BrowserActivity.downloadsPage(): RoundList {
+    val running = Downloads.running.toList()
+    val lines = ArrayList<TextView>()
     val page = list("下载内容") {
-        val running = Downloads.running
         val files = Downloads.files(this@downloadsPage)
         if (running.isEmpty() && files.isEmpty()) note("网页里下载的文件会放在这里")
         running.forEach { job ->
-            item(job.name, job.progress, R.drawable.ic_cloud_download) {
+            lines += progressItem(job.name, job.progress, R.drawable.ic_cloud_download) {
                 confirm("取消这个下载？", job.name, "取消下载") { job.cancelled = true }
             }
         }
@@ -135,7 +136,11 @@ private fun BrowserActivity.downloadsPage(): RoundList {
         }
         if (files.isNotEmpty()) note("长按可以删除")
     }
-    // 下载过程中刷新进度
-    if (Downloads.running.isNotEmpty()) page.later(::refresh)
+    // 下载过程中只改进度那几行字，下完或者多了一个时才重新列文件
+    if (running.isNotEmpty()) page.everySecond {
+        val same = Downloads.running.toList() == running
+        if (same) running.forEachIndexed { i, job -> lines[i].text = job.progress } else page.later(::refresh)
+        same
+    }
     return page
 }

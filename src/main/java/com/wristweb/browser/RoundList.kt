@@ -68,6 +68,11 @@ internal class RoundList(context: Context, private val onSwipeBack: (() -> Unit)
         return super.dispatchTouchEvent(event)
     }
 
+    /** 显示着的时候每秒执行一次，直到返回 false */
+    fun everySecond(update: () -> Boolean) {
+        postDelayed({ if (isShown && update()) everySecond(update) }, 1000)
+    }
+
     /** 一秒后还在显示就执行，手指按着时先等等 */
     fun later(refresh: () -> Unit) {
         postDelayed({ if (isShown) if (touching) later(refresh) else refresh() }, 1000)
@@ -103,6 +108,21 @@ internal class RoundList(context: Context, private val onSwipeBack: (() -> Unit)
         onLongClick: (() -> Unit)? = null,
         onClick: () -> Unit,
     ) {
+        row(title, subtitle, icon, style, onLongClick, onClick)
+    }
+
+    /** 第二行的字会变的一项，返回那一行 */
+    fun progressItem(title: String, subtitle: String, icon: Int, onClick: () -> Unit) =
+        requireNotNull(row(title, subtitle, icon, Style.PLAIN, null, onClick))
+
+    private fun row(
+        title: String,
+        subtitle: String?,
+        icon: Int,
+        style: Style,
+        onLongClick: (() -> Unit)?,
+        onClick: () -> Unit,
+    ): TextView? {
         val text = if (style == Style.ACCENT) Colors.onAccent else Color.WHITE
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -137,9 +157,11 @@ internal class RoundList(context: Context, private val onSwipeBack: (() -> Unit)
                 if (icon == 0 && subtitle.isNullOrEmpty()) gravity = Gravity.CENTER
             },
         )
-        if (!subtitle.isNullOrEmpty()) lines.addView(line(subtitle, 11f, if (style == Style.PLAIN) Colors.DIM else text))
+        val second = if (subtitle.isNullOrEmpty()) null else line(subtitle, 11f, if (style == Style.PLAIN) Colors.DIM else text)
+        second?.let(lines::addView)
         row.addView(lines, LinearLayout.LayoutParams(0, -2, 1f))
         list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(6) })
+        return second
     }
 
     private fun line(text: String, size: Float, color: Int) = TextView(context).apply {

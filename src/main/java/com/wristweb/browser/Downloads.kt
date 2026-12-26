@@ -29,17 +29,22 @@ internal object Downloads {
     /** 正在下载的 */
     val running = CopyOnWriteArrayList<Job>()
 
-    private const val PART = ".part"
-
     private fun folder(context: Context) =
         (context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(context.filesDir, "Download")).apply { mkdirs() }
 
-    fun files(context: Context) = folder(context).listFiles { f -> !f.name.endsWith(PART) }.orEmpty().sortedByDescending { it.lastModified() }
+    /** 没下完的放在旁边另一个文件夹：网站给的文件名什么样都有，不能靠名字分辨下没下完 */
+    private fun unfinished(folder: File) = File(folder.parentFile, "downloading").apply { mkdirs() }
+
+    fun files(context: Context) = files(folder(context))
+
+    fun files(folder: File) = folder.listFiles { f -> f.isFile }.orEmpty().sortedByDescending { it.lastModified() }
 
     /** 上次没下完就退出时留下的 */
     fun cleanUp(context: Context) {
-        if (running.isEmpty()) folder(context).listFiles { f -> f.name.endsWith(PART) }.orEmpty().forEach { it.delete() }
+        if (running.isEmpty()) cleanUp(folder(context))
     }
+
+    fun cleanUp(folder: File) = unfinished(folder).listFiles().orEmpty().forEach { it.delete() }
 
     fun length(response: WebResponse) = header(response.headers, "content-length")?.toLongOrNull() ?: -1
 
@@ -55,7 +60,7 @@ internal object Downloads {
         Lifetime.hold(job)
         response.setReadTimeoutMillis(30_000)
         thread(name = "download") {
-            val part = File(folder(app), name + PART)
+            val part = File(unfinished(folder(app)), name)
             val error = runCatching {
                 body.use { input ->
                     part.outputStream().use { output ->

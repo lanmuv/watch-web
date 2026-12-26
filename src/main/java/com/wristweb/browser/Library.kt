@@ -5,6 +5,8 @@ import com.wristweb.kernel.ViewOptions
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.Executor
 import kotlin.reflect.KProperty
 
 internal data class Bookmark(val url: String, val title: String)
@@ -69,11 +71,14 @@ internal class Library(context: Context) {
 internal fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 
 /** 一个标签页。手表内存小，只有正在看的那个真的开着，其余只留 [state]，切回来时恢复 */
-internal class Tab(val id: Long, var url: String, var title: String, var state: String? = null)
+internal data class Tab(val id: Long, var url: String, var title: String, var state: String? = null)
 
-/** 所有标签页，最近看过的在前 */
-internal class Tabs(context: Context) {
-    private val file = File(context.filesDir, "tabs.json")
+/**
+ * 所有标签页，最近看过的在前。改动先记在内存里，[save] 时有变化才写文件。
+ * 写文件在 [disk] 里依次进行，所以后写的总是新的；写不进去时 [onError] 收到原因，原来的文件不动，下次 [save] 再试。
+ */
+internal class Tabs(private val file: File, private val disk: Executor, private val onError: (Throwable) -> Unit) {
+    @Volatile private var changed = false
     private val tabs = runCatching {
         JSONArray(file.readText()).objects()
             .map { Tab(it.getLong("id"), it.getString("url"), it.getString("title"), it.optString("state").ifEmpty { null }) }
@@ -84,25 +89,52 @@ internal class Tabs(context: Context) {
     fun find(id: Long) = tabs.find { it.id == id }
 
     /** 同一个网址已经开着就用原来的 */
-    fun open(url: String) = tabs.find { it.url == url } ?: Tab(System.currentTimeMillis(), url, "").also { tabs.add(0, it) }
+    fun open(url: String) = tabs.find { it.url == url } ?: Tab(System.currentTimeMillis(), url, "").also {
+        tabs.add(0, it)
+        changed = true
+    }
 
     fun touch(tab: Tab) {
-        tabs -= tab
+        if (tabs.firstOrNull() === tab) return
+        tabs.removeAll { it === tab }
         tabs.add(0, tab)
         while (tabs.size > MAX) tabs.removeAt(tabs.lastIndex)
+        changed = true
+    }
+
+    /** 记下看到哪里了 */
+    fun update(tab: Tab, url: String, title: String, state: String?) {
+        if (tab.url == url && tab.title == title && tab.state == state) return
+        tab.url = url
+        tab.title = title
+        tab.state = state
+        changed = true
     }
 
     fun close(tab: Tab) {
-        tabs -= tab
+        if (tabs.removeAll { it === tab }) changed = true
         save()
     }
 
     fun clear() {
+        if (tabs.isNotEmpty()) changed = true
         tabs.clear()
         save()
     }
 
     fun save() {
+        if (!changed) return
+        changed = false
+        val copy = tabs.map { it.copy() }
+        disk.execute {
+            runCatching { write(copy) }.onFailure {
+                changed = true
+                onError(it)
+            }
+        }
+    }
+
+    private fun write(tabs: List<Tab>) {
         val array = JSONArray(
             tabs.map {
                 // 有的网站往历史记录里塞很多数据，太大就只留网址
@@ -111,7 +143,7 @@ internal class Tabs(context: Context) {
         )
         val part = File(file.path + ".part")
         part.writeText(array.toString())
-        part.renameTo(file)
+        if (!part.renameTo(file)) throw IOException("${file.name} 换不成新的")
     }
 
     private companion object {
@@ -120,25 +152,37 @@ internal class Tabs(context: Context) {
 }
 
 /** 保存下来不联网也能看的网页，每个一份 HTML，标题和网址记在旁边 */
-internal class Offline(context: Context) {
+internal class Offline(private val folder: File) {
     class Saved(val file: File, val title: String, val url: String)
 
-    private val folder = File(context.filesDir, "offline").apply { mkdirs() }
+    init {
+        folder.mkdirs()
+    }
 
     val all: List<Saved>
         get() = folder.listFiles { f -> f.extension == "json" }.orEmpty().sortedByDescending { it.name }.mapNotNull { info ->
             runCatching {
                 val json = JSONObject(info.readText())
                 Saved(File(folder, info.nameWithoutExtension + ".html"), json.getString("title"), json.getString("url"))
-            }.getOrNull()
+            }.getOrNull()?.takeIf { it.file.isFile }
         }
 
+    /** 新的一份完整写好后才删旧的。[all] 只认 json，所以它最后出现，中途失败时旧的照样能看 */
     fun save(title: String, url: String, html: String) {
-        // 同一个网页只留最新的一份
-        all.filter { it.url == url }.forEach(::delete)
-        val name = System.currentTimeMillis().toString()
-        File(folder, "$name.html").writeText(html)
-        File(folder, "$name.json").writeText(JSONObject().put("title", title).put("url", url).toString())
+        val old = all.filter { it.url == url }
+        val name = generateSequence(System.currentTimeMillis()) { it + 1 }.first { !File(folder, "$it.html").exists() }
+        val page = File(folder, "$name.html")
+        val part = File(folder, "$name.part")
+        try {
+            page.writeText(html)
+            part.writeText(JSONObject().put("title", title).put("url", url).toString())
+            if (!part.renameTo(File(folder, "$name.json"))) throw IOException("写不进去")
+        } catch (e: IOException) {
+            page.delete()
+            part.delete()
+            throw e
+        }
+        old.forEach(::delete)
     }
 
     fun delete(page: Saved) {

@@ -2,6 +2,7 @@ package com.wristweb.kernel
 
 import android.content.Context
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -10,6 +11,7 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
+import java.util.UUID
 
 /** 网页用哪一份登录数据、受哪些限制。各份数据互相看不到 */
 internal enum class Profile(val contextId: String?, val guarded: Boolean = false) {
@@ -27,7 +29,7 @@ internal enum class Profile(val contextId: String?, val guarded: Boolean = false
     GUARDED_VIEW("view", guarded = true),
 }
 
-/** 要打开的网页。[html]、[cookies]、[cookieDomain] 只对 [Profile.SCRIPTED] 有效 */
+/** 要打开的网页。[html]、[cookies]、[cookieDomain]、[clearCookies] 只对 [Profile.SCRIPTED] 有效 */
 internal class PageSource(
     val profile: Profile,
     val url: String,
@@ -37,8 +39,11 @@ internal class PageSource(
     val userAgent: String? = null,
     val cookies: String? = null,
     val cookieDomain: String? = null,
-    /** 以下只对 [Profile.BROWSER] 有效 */
+    /** 应用那边已经清掉登录的域名，打开之前这里也清掉 */
+    val clearCookies: List<String> = emptyList(),
+    /** 给应用执行脚本的网页只看其中的 javascript */
     val options: ViewOptions = ViewOptions(),
+    /** 以下只对 [Profile.BROWSER] 有效 */
     /** 上次离开时的 [Page.state]，恢复前进后退记录和滚动位置 */
     val state: String? = null,
     /** 直接显示这份内容，不联网 */
@@ -72,7 +77,14 @@ internal class Page(context: Context, private val source: PageSource, private va
     var onDownload: ((WebResponse) -> Unit)? = null
     /** 网页发出的每个请求地址，打开前设置，只对 [Profile.SCRIPTED] 有效 */
     var onRequest: ((url: String) -> Unit)? = null
-    private val onReplaceFailed = { loadData(source.html.orEmpty()) }
+    /** 换上去的网页没有生效 */
+    fun onReplaceFailed() = loadData(source.html.orEmpty())
+
+    /** 应用要求清掉的 Cookie 已经清好 */
+    var onCookiesCleared: (() -> Unit)? = null
+
+    /** 扩展凭它把请求和换内容对应到这个网页 */
+    private val token = UUID.randomUUID().toString()
     private val onRefused = { url: String -> if (url == navigating) onError?.invoke(BLOCKED) }
     /** 正在前往的网址 */
     private var navigating = ""
@@ -94,8 +106,9 @@ internal class Page(context: Context, private val source: PageSource, private va
     private var latest: GeckoSession.SessionState? = null
     private var loaded = false
     private var port: WebExtension.Port? = null
-    private val pending = HashMap<Int, (String, String?) -> Unit>()
-    private var nextId = 0
+    private val pending = Replies<Evaluated>(timeout = 0)
+    /** 应用给的 Cookie 全都写进去了 */
+    private var cookiesComplete = true
 
     val session = GeckoSession(
         GeckoSessionSettings.Builder()
@@ -249,8 +262,9 @@ internal class Page(context: Context, private val source: PageSource, private va
             }
             saved == null -> loadSource(mapOf(BROWSER_HEADER to "1"))
             // 恢复时不能带请求头，提前告诉扩展下一个打开这个网址的是浏览器的标签
-            else -> Engine.ask("restore", JSONObject().put("url", saved[saved.currentIndex].uri)) {
+            else -> Engine.ask("restore", JSONObject().put("url", saved[saved.currentIndex].uri)) { answer ->
                 if (closed) return@ask
+                if (answer.error != null) return@ask fail(answer.error)
                 loaded = true
                 if (state != null) session.restoreState(saved) else loadSource(mapOf(BROWSER_HEADER to "1"))
             }
@@ -260,17 +274,22 @@ internal class Page(context: Context, private val source: PageSource, private va
     private fun loadScripted() {
         val web = source.url.startsWith("http", true)
         val prepare = JSONObject()
+            .put("page", token)
+            .put("clear", JSONArray(source.clearCookies))
             .put("url", source.url)
             .put("sniff", onRequest != null)
             .put("cookies", source.cookies.takeIf { web })
             .put("domain", source.cookieDomain)
         if (source.html != null && web) prepare.put("html", source.html)
-        if (onRequest != null) Engine.onRequest = onRequest
-        Engine.onReplaceFailed = onReplaceFailed
-        Engine.ask("prepare", prepare) {
+        Engine.scripted[token] = this
+        Engine.ask("prepare", prepare) { answer ->
             if (closed) return@ask
+            // 旧的登录没清掉、内容没换上时不能照常打开
+            if (answer.error != null) return@ask fail(answer.error)
+            cookiesComplete = answer.value == "true"
+            if (source.clearCookies.isNotEmpty()) onCookiesCleared?.invoke()
             if (source.html != null && !web) return@ask loadData(source.html)
-            loadSource()
+            loadSource(mapOf(PAGE_HEADER to token))
         }
     }
 
@@ -280,11 +299,11 @@ internal class Page(context: Context, private val source: PageSource, private va
             .put("port", PublicProxy.shared.port)
             .put("username", PublicProxy.shared.username)
             .put("password", PublicProxy.shared.password)
-        Engine.ask("guard", proxy) { ready ->
+        Engine.ask("guard", proxy) { answer ->
             if (closed) return@ask
             Engine.onRefused += onRefused
             navigating = target
-            if (ready == "true") loadSource() else onError?.invoke("网页内核没有准备好，请重试")
+            if (answer.value == "true") loadSource() else onError?.invoke("网页内核没有准备好，请重试")
         }
     }
 
@@ -302,33 +321,40 @@ internal class Page(context: Context, private val source: PageSource, private va
 
     private fun loadData(bytes: ByteArray, mime: String) = session.load(GeckoSession.Loader().data(bytes, mime))
 
-    /** 结果是 JSON；页面还没准备好时返回 "null" */
-    fun eval(js: String, onResult: (json: String, error: String?) -> Unit) = request(JSONObject().put("js", js), onResult)
-
-    /** 把当前网页连同样式和图片存成一份 HTML，失败时是 null */
-    fun snapshot(onResult: (html: String?) -> Unit) = request(JSONObject().put("snapshot", true)) { html, error ->
-        if (error != null) Log.w("WristWeb", "保存网页失败：$error")
-        onResult(html.takeIf { error == null && it.startsWith("<") })
+    private fun fail(reason: String) {
+        onError?.invoke("$reason，请重试")
     }
 
-    private fun request(message: JSONObject, onResult: (String, String?) -> Unit) {
-        val target = port ?: return onResult("null", null)
-        val id = ++nextId
-        pending[id] = onResult
+    /** 网页脚本的结果。[json] 在页面还没准备好时是 "null"；[broken] 表示脚本本身写错了，重试也没有用 */
+    class Evaluated(val json: String, val error: String? = null, val broken: Boolean = false)
+
+    /** [timeout] 毫秒内网页没有答复就算失败，0 表示一直等到网页关闭或者跳走 */
+    fun eval(js: String, timeout: Long = 0, onResult: (Evaluated) -> Unit) = request(JSONObject().put("js", js), timeout, onResult)
+
+    /** 把当前网页连同样式和图片存成一份 HTML，失败时是 null */
+    fun snapshot(onResult: (html: String?) -> Unit) = request(JSONObject().put("snapshot", true), SNAPSHOT_TIMEOUT) {
+        if (it.error != null) Log.w("WristWeb", "保存网页失败：${it.error}")
+        onResult(it.json.takeIf { html -> it.error == null && html.startsWith("<") })
+    }
+
+    private fun request(message: JSONObject, timeout: Long, onResult: (Evaluated) -> Unit) {
+        val target = port ?: return onResult(Evaluated("null"))
+        val id = pending.add(Evaluated("null", "网页没有响应"), timeout, onResult)
         target.postMessage(message.put("id", id))
     }
 
+    /** 空字符串表示这个网址现在没有 Cookie；null 表示不知道，不能当成已经退出登录 */
     fun cookies(onResult: (String?) -> Unit) {
         if (source.profile != Profile.SCRIPTED || !url.startsWith("http", true)) return onResult(null)
-        Engine.ask("cookies", JSONObject().put("url", url), onResult)
+        Engine.ask("cookies", JSONObject().put("url", url)) { answer ->
+            onResult(answer.value?.takeIf { answer.error == null && (it.isNotEmpty() || cookiesComplete) })
+        }
     }
 
     fun close() {
         if (closed) return
         closed = true
-        // 两个应用的网页可能同时开着，只清自己的
-        if (Engine.onRequest === onRequest) Engine.onRequest = null
-        if (Engine.onReplaceFailed === onReplaceFailed) Engine.onReplaceFailed = null
+        if (Engine.scripted.remove(token) != null) Engine.ask("forget", JSONObject().put("page", token)) {}
         Engine.onRefused -= onRefused
         pending.clear()
         if (session.isOpen) session.close()
@@ -339,21 +365,25 @@ internal class Page(context: Context, private val source: PageSource, private va
         if (!port.sender.isTopLevel) return
         this.port = port
         port.setDelegate(this)
-        if (background) port.postMessage(JSONObject().put("mute", true))
+        val hello = JSONObject()
+        if (background) hello.put("mute", true)
+        if (source.profile == Profile.SCRIPTED) hello.put("page", token)
+        if (hello.length() > 0) port.postMessage(hello)
     }
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
         val json = message as? JSONObject ?: return
-        pending.remove(json.optInt("id"))?.invoke(json.optString("result", "null"), json.optString("error").ifEmpty { null })
+        pending.answer(
+            json.optInt("id"),
+            Evaluated(json.optString("result", "null"), json.optString("error").ifEmpty { null }, json.optBoolean("fatal")),
+        )
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
         if (this.port !== port) return
         this.port = null
         // 页面跳走了，之前问的不会再有答复
-        val lost = pending.values.toList()
-        pending.clear()
-        lost.forEach { it("null", null) }
+        pending.failAll(Evaluated("null"))
     }
 
     companion object {
@@ -361,6 +391,10 @@ internal class Page(context: Context, private val source: PageSource, private va
 
         /** 扩展凭它认出浏览器的标签，不会发给网站 */
         private const val BROWSER_HEADER = "X-WristWeb-Browser"
+        private const val PAGE_HEADER = "X-WristWeb-Page"
+
+        /** 图片多的网页要下载和缩小很久 */
+        private const val SNAPSHOT_TIMEOUT = 180_000L
         private const val BLOCKED = "不允许访问内网地址"
 
         private val SCHEMES = listOf("http:", "https:", "data:", "about:", "blob:", "javascript:")
