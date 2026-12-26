@@ -44,7 +44,10 @@ android {
 
     buildTypes {
         release {
-            signingConfig = project.hasProperty('RELEASE_STORE_FILE') ? signingConfigs.release : signingConfigs.debug
+            // GitHub 上用 -Punsigned 打包，拿回来再签名
+            if (!project.hasProperty('unsigned')) {
+                signingConfig = project.hasProperty('RELEASE_STORE_FILE') ? signingConfigs.release : signingConfigs.debug
+            }
             minifyEnabled = !project.hasProperty('watchFast')
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
