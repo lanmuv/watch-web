@@ -11,6 +11,8 @@
 - 插件：可以装 Firefox 附加组件（uBlock Origin、Dark Reader、沉浸式翻译等），能打开插件的小窗口。
 - 在 设置 → 更新 里更新自己。
 
+已知限制：离开浏览器太久，进行中的下载可能中断，要重新下载；保存离线网页时，太大的图片、视频和网页字体不会保存；插件比较占内存，建议只装一两个。
+
 ## 安装
 
 在 [Releases](https://github.com/lanmuv/watch-web/releases) 下载，或在腕上阅读、腕上AI 的 设置 → 网页内核 里下载。要求 Android 9 以上。多数圆屏手表是 32 位系统，选 `arm32`；装不上再试 `arm64`。
@@ -51,10 +53,21 @@ Gecko 的扩展接口看不到 `contextId`，所以受限网页靠隐私模式�
 ```sh
 scripts/build.sh                 # arm64、arm32 正式包
 scripts/build.sh test X86        # 单元测试和模拟器用的包（Gecko 144，Mozilla 之后不再提供 x86）
-scripts/release.sh "更新说明"    # 发布到对象存储，两个应用从 web.json 读取
+scripts/release.sh "更新说明"    # 发布到对象存储，浏览器自己和两个应用都从 web.json 读取更新
 ```
 
-版本号在 `web.properties`。
+版本号在 `web.properties`。发布的顺序：
+
+1. 改版本号，更新这份 README。
+2. 构建 x86 包，在模拟器上过一遍下面的清单；再用 arm32 包测内网拦截，它的 Gecko 版本比 x86 的新。
+3. 运行 `scripts/release.sh`，再把同样的两个安装包传到 GitHub Release。
+
+改动 `kernel/`、`assets/bridge/` 或升级 GeckoView 后要重测：
+
+- 受限网页：直接打开、域名解析、服务器跳转、脚本跳转到内网和 localhost，以及图片、脚本、框架、fetch、WebSocket、Worker 等子请求，内网服务器都不应收到连接。同一个网页在浏览器里要能连上，否则说明测试本身没起作用。
+- 腕上阅读：渲染、替换网页、嗅探、拦截跳转、带回 Cookie，以及一个网页开着时再打开另一个。
+- 其他应用或签名不对的应用调用时要被拒绝。
+- 浏览器：强制退出后恢复标签页；装上插件再离开，插件要停用。
 
 ## 许可证
 
