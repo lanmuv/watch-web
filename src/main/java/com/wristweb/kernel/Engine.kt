@@ -7,7 +7,9 @@ import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequest
 import java.io.File
 
 internal val main = Handler(Looper.getMainLooper())
@@ -66,6 +68,8 @@ internal object Engine {
             .displayDpiOverride((density * 160).toInt())
             .inputAutoZoomEnabled(false)
             .forceUserScalableEnabled(true)
+            // 让附加组件网站上的安装按钮能用
+            .extensionsWebAPIEnabled(true)
             .build()
         return GeckoRuntime.create(app, settings).also {
             runtime = it
@@ -79,17 +83,26 @@ internal object Engine {
     }
 
     private fun installed(extension: WebExtension) {
-        bridge = extension
         extension.setMessageDelegate(BackgroundPort, "background")
-        val blocks = waitingBridge
-        waitingBridge = mutableListOf()
-        blocks.forEach { it() }
+        // 先把插件开关好再打开网页
+        Plugins.start(requireNotNull(runtime).webExtensionController) {
+            bridge = extension
+            val blocks = waitingBridge
+            waitingBridge = mutableListOf()
+            blocks.forEach { it() }
+        }
     }
 
-    /** 文字放大多少，对所有网页生效 */
-    fun setFontScale(scale: Float) {
-        runtime?.settings?.setFontSizeFactor(scale)
+    /** 文字放大多少、让网页用深色还是浅色，对所有网页生效 */
+    fun setLook(fontScale: Float, dark: Boolean) {
+        val settings = runtime?.settings ?: return
+        settings.setFontSizeFactor(fontScale)
+        settings.preferredColorScheme = if (dark) GeckoRuntimeSettings.COLOR_SCHEME_DARK else GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
     }
+
+    /** 下载一个文件，不带浏览器的登录信息 */
+    fun fetch(context: Context, url: String, referrer: String) =
+        GeckoWebExecutor(start(context)).fetch(WebRequest.Builder(url).referrer(referrer).build())
 
     /** 清掉这份数据里的 Cookie、缓存和网站存储 */
     fun clearData(context: Context, profile: Profile) =

@@ -20,12 +20,6 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.ScreenLength
 
-internal object Colors {
-    const val ACCENT = 0xFFFFB27A.toInt()
-    const val SURFACE = 0xFF1E1B18.toInt()
-    const val DIM = 0xFFA39C94.toInt()
-}
-
 /** 圆屏上的网页画面：网页放在圆里能完整看到的矩形区域，上面是标题，下面是按钮 */
 @SuppressLint("ViewConstructor")
 internal class WebFrame(context: Context) : FrameLayout(context) {

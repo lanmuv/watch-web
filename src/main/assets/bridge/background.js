@@ -14,6 +14,8 @@ browser.proxy.onRequest.addListener(
 
 const BROWSER = "x-wristweb-browser";
 const browserTabs = new Set();
+// 浏览器恢复标签时没法带请求头，先记下网址，下一个打开它的新标签就是
+let restoring = null;
 const scripted = (d) => !d.incognito && !browserTabs.has(d.tabId);
 
 browser.webRequest.onBeforeSendHeaders.addListener((d) => {
@@ -41,6 +43,10 @@ let replacement = null;
 let replaced = null;
 
 browser.webRequest.onBeforeRequest.addListener((d) => {
+  if (restoring && !d.incognito && d.type === "main_frame" && bare(d.url) === bare(restoring)) {
+    restoring = null;
+    browserTabs.add(d.tabId);
+  }
   if (!scripted(d)) return;
   if (d.type !== "main_frame") {
     if (sniff) app.postMessage({ type: "request", url: d.url });
@@ -77,6 +83,8 @@ app.onMessage.addListener(async (m) => {
       const { port, username, password } = m;
       guard = { port, username, password };
       result = await browser.extension.isAllowedIncognitoAccess();
+    } else if (m.type === "restore") {
+      restoring = m.url;
     } else if (m.type === "prepare") {
       sniff = !!m.sniff;
       replacement = m.html == null ? null : { url: m.url, html: m.html };

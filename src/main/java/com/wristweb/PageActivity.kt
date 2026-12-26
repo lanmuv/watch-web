@@ -35,11 +35,12 @@ class PageActivity : Activity() {
         Lifetime.hold(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        Colors.load(this)
         frame = WebFrame(this)
         frame.title.text = request.title
         backButton = pill("关闭", Colors.SURFACE, Color.WHITE) { onBackPressed() }
         frame.buttons.addView(backButton)
-        frame.buttons.addView(pill("完成", Colors.ACCENT, Color.BLACK) { complete() })
+        frame.buttons.addView(pill("完成", Colors.accent, Colors.onAccent) { complete() })
         setContentView(frame)
 
         val page = Page(this, request.source, background = false)

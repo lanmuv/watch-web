@@ -2,6 +2,15 @@
 
 圆屏手表上的浏览器，同时把网页内核借给别的应用用。很多手表系统没有 WebView，也没法安装 WebView 组件，所以自带 GeckoView（Firefox 的内核）。包名 `com.wristweb`，安装包约 90 MB，装好约 260 MB；不用时整个进程退出，不占内存。
 
+## 功能
+
+- 首页左右滑动：快速访问（标签页、收藏）、搜索、菜单。列表跟着圆弧缩放，支持表冠。
+- 标签页最多 8 个，只有正在看的那个占内存，其余切回来时恢复到原来的位置。
+- 离线网页：连同样式和图片存成一份 HTML，打开时不联网也不运行脚本。
+- 下载内容、页内查找、电脑版网页、长按链接和图片、六种搜索引擎、五种主题颜色。
+- 插件：可以装 Firefox 附加组件（uBlock Origin、Dark Reader、沉浸式翻译等），能打开插件的小窗口。
+- 在 设置 → 更新 里更新自己。
+
 ## 安装
 
 在 [Releases](https://github.com/lanmuv/watch-web/releases) 下载，或在腕上阅读、腕上AI 的 设置 → 网页内核 里下载。要求 Android 9 以上。多数圆屏手表是 32 位系统，选 `arm32`；装不上再试 `arm64`。
@@ -15,7 +24,9 @@
   - `GUARDED_*`：网址不可信（AI 给的）时用，隐私模式，只能访问公网，关掉就清除。
 - `assets/bridge/`：内置扩展。`page.js` 在网页里执行脚本；`background.js` 按上面的分类处理请求。
 - `WebService`、`PageActivity`、`Protocol`、`Client`：给别的应用用的服务。
-- `browser/`：浏览器界面，只用到 `kernel/` 和 `WebFrame`。
+- `browser/`：浏览器界面，只用到 `kernel/` 和 `WebFrame`。`BrowserActivity` 底下是网页，上面盖着一层层的列表页（`RoundList`），各页的内容在 `Home.kt` 和 `SettingsPages.kt`。
+
+插件对所有普通网页生效，所以 `Plugins` 只在浏览器打开时启用它们，离开就停用，不影响腕上阅读读网页；受限网页在隐私模式里，插件没有权限。
 
 ## 给别的应用用
 
@@ -29,7 +40,7 @@
 
 受限网页的请求由扩展全部转到 `PublicProxy`：域名由代理解析和检查，并且只连检查过的那个地址，所以跳转、子请求、WebSocket 和 DNS 重绑定都绕不过去。代理没生效的请求在发出前取消；不走代理的 WebRTC、WebTransport 在 `Engine` 里关掉。改动这部分或升级 GeckoView 后，要用真的内网服务器重新验证。
 
-Gecko 的扩展接口看不到 `contextId`，所以受限网页靠隐私模式识别，浏览器的标签靠第一次请求带的请求头识别（发出前去掉）。
+Gecko 的扩展接口看不到 `contextId`，所以受限网页靠隐私模式识别，浏览器的标签靠第一次请求带的请求头识别（发出前去掉）；恢复标签页时带不了请求头，改为提前告诉扩展网址。
 
 ## 构建和发布
 
@@ -47,4 +58,4 @@ scripts/release.sh "更新说明"    # 发布到对象存储，两个应用从 w
 
 ## 许可证
 
-[GPL-3.0](LICENSE)。网页内核的代码最初写在 [腕上阅读](https://github.com/lanmuv/legado-watch) 里。安装包内含 Mozilla 的 [GeckoView](https://mozilla.github.io/geckoview/)（MPL-2.0），未作修改。
+[GPL-3.0](LICENSE)。网页内核的代码最初写在 [腕上阅读](https://github.com/lanmuv/legado-watch) 里。安装包内含 Mozilla 的 [GeckoView](https://mozilla.github.io/geckoview/)（MPL-2.0），未作修改。图标来自 [Material Symbols](https://github.com/google/material-design-icons)（Apache-2.0）。
