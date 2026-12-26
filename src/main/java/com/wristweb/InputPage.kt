@@ -78,8 +78,8 @@ internal class InputPage(
         list.view(
             LinearLayout(context).apply {
                 gravity = Gravity.CENTER
-                addView(context.pill("取消", Colors.SURFACE, Color.WHITE, onCancel))
-                addView(context.pill(action, Colors.accent, Colors.onAccent, ::submit))
+                addView(button("取消", Colors.SURFACE, Color.WHITE, onCancel))
+                addView(button(action, Colors.accent, Colors.onAccent, ::submit))
             },
         )
         list.item(if (address) "粘贴并打开" else "粘贴", icon = R.drawable.ic_content_paste, onClick = ::paste)
@@ -93,6 +93,11 @@ internal class InputPage(
     }
 
     private fun dp(value: Int) = context.dp(value)
+
+    private fun button(label: String, color: Int, textColor: Int, onClick: () -> Unit) = context.pill(label, color, textColor, onClick).apply {
+        minHeight = dp(40)
+        minWidth = dp(76)
+    }
 
     private fun showSuggestions(text: String) {
         val suggest = suggest ?: return

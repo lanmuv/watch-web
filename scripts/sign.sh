@@ -12,7 +12,8 @@ RUN=$(gh run list --workflow build.yml --commit "$SHA" --status success --limit 
 [ -n "$RUN" ] || { echo "GitHub 上还没有这个提交的成功构建，用 gh run list 查看"; exit 1; }
 DIR=$(mktemp -d)
 trap 'rm -rf "$DIR"' EXIT
-for abi in "$@"; do
+sign() {
+  abi=$1
   low=$(echo "$abi" | tr 'A-Z' 'a-z')
   gh run download "$RUN" -n "apk-$abi" -D "$DIR/$abi"
   APK=$(find "$DIR/$abi" -name '*.apk')
@@ -23,4 +24,8 @@ for abi in "$@"; do
     BT=\$(ls -d /opt/android-sdk/build-tools/* | sort -V | tail -1)
     \"\$BT/apksigner\" sign --ks \"\$ORG_GRADLE_PROJECT_RELEASE_STORE_FILE\" --ks-key-alias \"\$ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS\" --ks-pass env:P --key-pass env:K new-$low.apk
     mv new-$low.apk wristweb-$low.apk; ls -l wristweb-$low.apk" < "$APK"
-done
+}
+# 时间都花在网络上，几个架构同时传
+for abi in "$@"; do (sign "$abi"; touch "$DIR/$abi.ok") & done
+wait
+for abi in "$@"; do [ -e "$DIR/$abi.ok" ] || { echo "$abi 没有签成"; exit 1; }; done

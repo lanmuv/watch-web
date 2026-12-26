@@ -204,7 +204,7 @@ internal fun Context.pill(label: String, color: Int, textColor: Int, onClick: ((
         setColor(color)
     }
     setPadding(dp(14), dp(3), dp(14), dp(3))
-    layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), 0, dp(3), dp(3)) }
+    layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), dp(2), dp(3), dp(2)) }
     if (onClick != null) setOnClickListener { onClick() }
 }
 
