@@ -7,8 +7,12 @@ set -e
 cd "$(dirname "$0")/.."
 [ $# -gt 0 ] || set -- Arm64 Arm32
 [ -z "$(git status --porcelain)" ] || { echo "有没提交的改动，GitHub 上的包里没有它们"; exit 1; }
-SHA=$(git rev-parse HEAD)
-RUN=$(gh run list --workflow build.yml --commit "$SHA" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+# 只改文档的提交不触发构建，往前找到最后一次改代码的提交为止
+CODE=$(git rev-list -1 HEAD -- . ':!*.md')
+for SHA in $(git rev-list "$CODE..HEAD") "$CODE"; do
+  RUN=$(gh run list --workflow build.yml --commit "$SHA" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  [ -z "$RUN" ] || break
+done
 [ -n "$RUN" ] || { echo "GitHub 上还没有这个提交的成功构建，用 gh run list 查看"; exit 1; }
 DIR=$(mktemp -d)
 trap 'rm -rf "$DIR"' EXIT
