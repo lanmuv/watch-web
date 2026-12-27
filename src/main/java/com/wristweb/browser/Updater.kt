@@ -74,7 +74,7 @@ internal object Updater {
             val urls = apkUrls(release)
             firstWorking(urls) { url ->
                 // 后面还有备用地址时早一点放弃
-                fetchAll(part, release.size, { progress = Progress(it, release.size) }, tries = if (url == urls.last()) 4 else 3) { from -> open(url, from) }
+                fetchAll(part, release.size, { progress = Progress(it, release.size) }, tries = if (url == urls.last()) 4 else 2) { from -> open(url, from) }
             }
             if (digest(part) != release.sha256) {
                 part.delete()
@@ -167,7 +167,8 @@ internal object Updater {
     private const val MIN_PROGRESS = 64L * 1024
 
     private fun connect(url: String, from: Long = 0) = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 15_000
+        // GitHub 的下载服务器有 4 个 IP，连不上时每个都要等满超时。后面还有备用地址，不用等太久
+        connectTimeout = if (url.startsWith(GITHUB)) 4_000 else 15_000
         readTimeout = 15_000
         // 压缩过的话长度对不上
         setRequestProperty("Accept-Encoding", "identity")
