@@ -145,7 +145,9 @@ class WebService : Service() {
         } catch (e: IllegalArgumentException) {
             return PageRequest.post(replyTo, message.data.getInt(Protocol.ID), Protocol.RESULT) { putString(Protocol.ERROR, e.message) }
         }
-        if (client.guarded && !request.source.url.startsWith("http", true)) return request.fail("网址无效")
+        // 应用自己做的网页没有网址，只有显示给用户看时可以这样
+        val made = message.what == Protocol.OPEN && request.source.url.isEmpty() && request.source.html != null
+        if (client.guarded && !made && !request.source.url.startsWith("http", true)) return request.fail("网址无效")
         request.whenClientDies { cancel(client, request.id) }
         if (message.what == Protocol.RENDER) {
             queue += request

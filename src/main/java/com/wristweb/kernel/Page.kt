@@ -32,11 +32,11 @@ internal enum class Profile(val contextId: String?, val guarded: Boolean = false
     PRIVATE("private", guarded = true),
 }
 
-/** 要打开的网页。[html]、[cookies]、[cookieDomain]、[clearCookies] 只对 [Profile.SCRIPTED] 有效 */
+/** 要打开的网页。[cookies]、[cookieDomain]、[clearCookies] 只对 [Profile.SCRIPTED] 有效 */
 internal class PageSource(
     val profile: Profile,
     val url: String,
-    /** 用这份网页代替服务器返回的内容 */
+    /** 用这份网页代替服务器返回的内容。受限的网页（[Profile.GUARDED_VIEW]）直接显示它，仍然只能访问公网 */
     val html: String? = null,
     val headers: Map<String, String> = emptyMap(),
     val userAgent: String? = null,
@@ -308,7 +308,14 @@ internal class Page(context: Context, private val source: PageSource, private va
             if (closed) return@ask
             Engine.onRefused += onRefused
             navigating = target
-            if (answer.value == "true") loadSource() else fail("网页内核没有准备好")
+            when {
+                answer.value != "true" -> fail("网页内核没有准备好")
+                source.html != null -> {
+                    loaded = true
+                    loadData(source.html)
+                }
+                else -> loadSource()
+            }
         }
     }
 
