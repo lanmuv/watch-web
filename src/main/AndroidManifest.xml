@@ -14,6 +14,12 @@
         android:name="android.permission.MODIFY_AUDIO_SETTINGS"
         tools:node="remove" />
 
+    <!-- 离开浏览器或者熄屏后继续下载 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- 更新自己、安装下载的应用。最后都由系统安装器询问用户 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -21,6 +27,18 @@
     <queries>
         <package android:name="io.legado.app.watch.release" />
         <package android:name="com.wristai" />
+        <!-- 语音输入、选中文字后交给别的应用、选择要上传的文件 -->
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
     </queries>
 
     <application
@@ -38,6 +56,10 @@
             android:name=".WebService"
             android:exported="true"
             tools:ignore="ExportedService" />
+        <service
+            android:name=".browser.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <activity
             android:name=".browser.BrowserActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden|density|fontScale|locale"

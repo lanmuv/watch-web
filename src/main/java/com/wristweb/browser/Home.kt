@@ -15,33 +15,29 @@ import com.wristweb.R
 import com.wristweb.RoundList
 import com.wristweb.dp
 
-/** 首页的三页：快速访问、搜索、菜单 */
-internal fun BrowserActivity.homePages(): List<View> = listOf(quickPage(), searchPage(), menuPage())
+/** 首页的三页：收藏、搜索、菜单 */
+internal fun BrowserActivity.homePages(): List<View> = listOf(favoritesHome(), searchPage(), menuPage())
 
-private fun BrowserActivity.quickPage() = RoundList(this, null).apply {
-    title("快速访问")
-    item("添加标签页", icon = R.drawable.ic_add, style = RoundList.Style.BUTTON) { askAddress("", newTab = true) }
-    val all = tabs.all
-    if (all.isNotEmpty()) section("标签页 · 长按关闭")
-    all.take(RECENT).forEach { tab(this@quickPage, it) }
-    if (all.size > RECENT) item("全部标签页", "${all.size} 个", R.drawable.ic_tab) { push { tabsPage() } }
-    undo(this@quickPage)
-    val favorites = library.favorites
-    if (favorites.isNotEmpty()) section("收藏 · 长按删除")
-    favorites.take(FAVORITES).forEach { favorite(this@quickPage, it) }
-    if (favorites.size > FAVORITES) item("全部收藏", "${favorites.size} 个", R.drawable.ic_star) { push { favoritesPage() } }
+private fun BrowserActivity.favoritesHome() = RoundList(this, null).apply {
+    title("收藏")
+    val pages = library.favorites
+    if (pages.isEmpty()) note("还没有收藏。看网页时在菜单里点「收藏」，以后在这里一点就开")
+    pages.take(FAVORITES).forEach { favorite(this@favoritesHome, it) }
+    if (pages.size > FAVORITES) item("全部收藏", "${pages.size} 个", R.drawable.ic_star) { push { favoritesPage() } }
+    if (pages.isNotEmpty()) note("长按删除")
 }
 
-/** 首页只放最近的几个，不然收藏要滚很久才看得到 */
-private const val RECENT = 3
-private const val FAVORITES = 5
+/** 首页每次回来都要重新画，太多会慢 */
+private const val FAVORITES = 30
 
 internal fun BrowserActivity.tabsPage(): RoundList = list("标签页") {
+    item("添加标签页", icon = R.drawable.ic_add, style = RoundList.Style.BUTTON) { askAddress("", newTab = true) }
+    privateTab?.let { tab -> item("无痕标签页", Address.host(tab.url), R.drawable.ic_private, onLongClick = ::closePrivate) { show(tab) } }
     if (tabs.all.isEmpty()) note("没有打开的标签页")
     tabs.all.forEach { tab(this@tabsPage, it) }
     if (tabs.all.isNotEmpty()) note("长按关闭")
     undo(this@tabsPage)
-    item("添加标签页", icon = R.drawable.ic_add) { askAddress("", newTab = true) }
+    if (privateTab == null) item("无痕浏览", "不留记录，关掉就清除", R.drawable.ic_private) { askAddress("", newTab = true, private = true) }
 }
 
 /** 关错了能恢复，所以长按直接关，不再询问 */
@@ -100,7 +96,9 @@ private fun BrowserActivity.searchPage() = FrameLayout(this).apply {
         FrameLayout.LayoutParams((w * 0.86f).toInt(), (h * 0.22f).toInt(), Gravity.CENTER_HORIZONTAL).apply { topMargin = (h * 0.34f).toInt() },
     )
     val last = tabs.all.firstOrNull()
-    val next = if (last == null) button("快速访问", R.drawable.ic_star, Colors.SURFACE, Color.WHITE) { turnTo(0) }
+    val hidden = privateTab
+    val next = if (hidden != null) button("继续无痕浏览", R.drawable.ic_private, Colors.SURFACE, Color.WHITE) { show(hidden) }
+    else if (last == null) button("收藏", R.drawable.ic_star, Colors.SURFACE, Color.WHITE) { turnTo(0) }
     else button("继续浏览 · ${Address.host(last.url)}", R.drawable.ic_tab, Colors.SURFACE, Color.WHITE) { show(last) }
     // 下面留给表示第几页的圆点
     val bottom = minOf((h * 0.8f).toInt(), h - context.dp(22))
@@ -110,7 +108,10 @@ private fun BrowserActivity.searchPage() = FrameLayout(this).apply {
 
 private fun BrowserActivity.menuPage() = RoundList(this, null).apply {
     title("菜单")
-    item("收藏", icon = R.drawable.ic_star) { push { favoritesPage() } }
+    newRelease()?.let { item("有新版 ${it.name}", "点这里更新", R.drawable.ic_system_update, RoundList.Style.BUTTON) { push { updatePage() } } }
+    item("标签页", if (tabs.all.isEmpty()) null else "${tabs.all.size} 个", R.drawable.ic_tab) { push { tabsPage() } }
+    if (privateTab == null) item("无痕浏览", "不留记录，关掉就清除", R.drawable.ic_private) { askAddress("", newTab = true, private = true) }
+    else item("关闭无痕标签页", "登录和记录一起清除", R.drawable.ic_private) { closePrivate() }
     item("历史记录", icon = R.drawable.ic_history) { push { historyPage() } }
     item("离线网页", icon = R.drawable.ic_download_for_offline) { openOfflineList() }
     item("下载内容", icon = R.drawable.ic_cloud_download) { push { downloadsPage() } }
@@ -168,7 +169,7 @@ private fun BrowserActivity.offlinePage() = list("离线网页") {
     if (pages.isNotEmpty()) note("长按可以删除")
 }
 
-private fun BrowserActivity.downloadsPage(): RoundList {
+internal fun BrowserActivity.downloadsPage(): RoundList {
     val running = Downloads.running.toList()
     val lines = ArrayList<TextView>()
     val page = list("下载内容") {

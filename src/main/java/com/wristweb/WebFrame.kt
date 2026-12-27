@@ -212,6 +212,27 @@ internal fun Context.pill(label: String, color: Int, textColor: Int, onClick: ((
 internal object Crown {
     private var rest = 0f
 
+    /** 转一格滚多少，[SPEEDS] 里的一个 */
+    var speed = 1f
+        private set
+    var reversed = false
+        private set
+    val SPEEDS = listOf(0.5f to "慢", 1f to "标准", 1.8f to "快")
+    private val factor get() = if (reversed) -speed else speed
+
+    private fun store(context: Context) = context.getSharedPreferences("look", Context.MODE_PRIVATE)
+
+    fun load(context: Context) {
+        speed = store(context).getFloat("crownSpeed", 1f)
+        reversed = store(context).getBoolean("crownReversed", false)
+    }
+
+    fun choose(context: Context, speed: Float = this.speed, reversed: Boolean = this.reversed) {
+        this.speed = speed
+        this.reversed = reversed
+        store(context).edit().putFloat("crownSpeed", speed).putBoolean("crownReversed", reversed).apply()
+    }
+
     /** 列表只能滚整数个像素。转得慢时一次不到一个，攒着和下一次一起滚 */
     fun whole(px: Float): Int {
         val total = rest + px
@@ -222,7 +243,7 @@ internal object Crown {
     fun scroll(context: Context, event: MotionEvent): Float? {
         if (event.action != MotionEvent.ACTION_SCROLL) return null
         val scroll = event.getAxisValue(MotionEvent.AXIS_SCROLL).takeIf { it != 0f } ?: event.getAxisValue(MotionEvent.AXIS_VSCROLL)
-        return -scroll * ViewConfiguration.get(context).scaledVerticalScrollFactor
+        return -scroll * ViewConfiguration.get(context).scaledVerticalScrollFactor * factor
     }
 
     /** 松开按键时返回 0 */
@@ -232,6 +253,6 @@ internal object Crown {
             KeyEvent.KEYCODE_NAVIGATE_PREVIOUS, KeyEvent.KEYCODE_SYSTEM_NAVIGATION_UP -> -1
             else -> return null
         }
-        return if (event.action == KeyEvent.ACTION_DOWN) direction * context.dp(48).toFloat() else 0f
+        return if (event.action == KeyEvent.ACTION_DOWN) direction * context.dp(48) * factor else 0f
     }
 }

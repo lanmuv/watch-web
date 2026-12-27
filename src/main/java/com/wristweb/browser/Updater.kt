@@ -59,6 +59,9 @@ internal object Updater {
         }
     }
 
+    /** 自动检查：每天最多一次。手表的时间被往回调过时 [last] 会在将来，也要查 */
+    fun dueForCheck(last: Long, now: Long) = now - last !in 0 until 86_400_000L
+
     fun download(context: Context, release: Release, onResult: (Result<File>) -> Unit) {
         if (progress != null) return
         progress = Progress(0, release.size)
@@ -68,6 +71,7 @@ internal object Updater {
         folder.listFiles().orEmpty().filter { it != file && it != part }.forEach { it.delete() }
         val app = context.applicationContext
         Lifetime.hold(this)
+        DownloadService.start(app)
         background<File>({ progress = null; Lifetime.release(app, this); onResult(it) }) {
             if (file.exists() && digest(file) == release.sha256) return@background file
             shortage(release.size, part.length(), folder.usableSpace)?.let { throw IOException(it) }

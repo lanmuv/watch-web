@@ -5,7 +5,9 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
@@ -24,8 +26,10 @@ import com.wristweb.InputPage
 import com.wristweb.Lifetime
 import com.wristweb.Prompts
 import com.wristweb.R
+import com.wristweb.Results
 import com.wristweb.RoundList
 import com.wristweb.Scrollable
+import com.wristweb.Voice
 import com.wristweb.WebFrame
 import com.wristweb.dp
 import com.wristweb.kernel.Document
@@ -36,6 +40,7 @@ import com.wristweb.kernel.Plugins
 import com.wristweb.kernel.Profile
 import com.wristweb.kernel.main
 import com.wristweb.pill
+import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
@@ -83,6 +88,10 @@ internal class BrowserActivity : Activity(), Plugins.Host {
     /** 正在读当前网页的内容，准备存成离线网页，这时还不能离开 */
     private var capturing = false
 
+    internal val results = Results(this)
+    /** 开着的无痕标签页，只有一个，不在 [tabs] 里 */
+    internal val privateTab get() = tab?.takeIf { it.private && page?.closed == false }
+
     private var ready = false
     /** 读完标签页以后要打开的：别的应用给的网址，或者上次正在看的标签页 */
     private var pending: String? = null
@@ -91,6 +100,7 @@ internal class BrowserActivity : Activity(), Plugins.Host {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Colors.load(this)
+        Crown.load(this)
         library = Library(this)
         offline = Offline(File(filesDir, "offline"))
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -122,12 +132,15 @@ internal class BrowserActivity : Activity(), Plugins.Host {
                 val last = tabs.find(lastTab)
                 pending = null
                 if (url != null) openInTab(url) else if (last != null) show(last)
+                if (savedInstanceState == null && intent.action == DownloadService.SHOW_DOWNLOADS) push { downloadsPage() }
+                checkUpdate()
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (ready && intent.action == DownloadService.SHOW_DOWNLOADS) return push { downloadsPage() }
         val url = intent.webAddress() ?: return
         if (ready) openInTab(url) else pending = url
     }
@@ -140,7 +153,7 @@ internal class BrowserActivity : Activity(), Plugins.Host {
             outState.putLong(TAB, lastTab)
             outState.putString(PENDING, pending)
         } else if (!atHome) {
-            tab?.let { outState.putLong(TAB, it.id) }
+            tab?.takeIf { !it.private }?.let { outState.putLong(TAB, it.id) }
         }
     }
 
@@ -182,9 +195,39 @@ internal class BrowserActivity : Activity(), Plugins.Host {
 
     internal fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) = results.deliver(requestCode, resultCode, data)
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) = Unit
+
+    // ---- 新版提示 ----
+
+    /** 每天最多查一次。查到了等回到首页再说，不打断正在看的网页 */
+    private fun checkUpdate() {
+        val now = System.currentTimeMillis()
+        if (!library.remindUpdate || !Updater.dueForCheck(library.updateChecked, now)) return
+        Updater.check { found ->
+            if (found.isFailure || isDestroyed) return@check
+            library.updateChecked = now
+            release = found
+            remindUpdate()
+        }
+    }
+
+    /** 同一个版本只提示一次，之后在首页的菜单里看得到 */
+    private fun remindUpdate() {
+        val found = newRelease() ?: return
+        if (!atHome || layers.size != 1 || !library.remindUpdate || library.updateSeen >= found.code) return
+        library.updateSeen = found.code
+        confirm("浏览器有新版 ${found.name}", found.notes.take(80), "去更新", then = { push { updatePage() } }) {}
+    }
+
     // ---- 标签页 ----
 
     internal fun openInTab(url: String) = show(tabs.open(url, ::onEvicted))
+
+    /** 不留历史、不保存登录，离开它去看别的标签页就清除 */
+    internal fun openPrivate(url: String) = show(Tab(-1, url, "", private = true))
 
     internal fun restoreTab(tab: Tab) = show(tabs.restore(tab, ::onEvicted))
 
@@ -197,7 +240,7 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         val alive = this.tab === tab && page?.closed == false && !stale
         clearLayers()
         if (alive) return setCovered(false)
-        display(PageSource(Profile.BROWSER, tab.url, options = library.options, state = tab.state), tab)
+        display(PageSource(if (tab.private) Profile.PRIVATE else Profile.BROWSER, tab.url, options = library.options, state = tab.state), tab)
     }
 
     internal fun closeTab(tab: Tab) {
@@ -261,10 +304,12 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         if (!ready) return
         val tab = tab
         val page = page
+        val url = if (page != null && Address.isWeb(page.url)) page.url else tab?.url.orEmpty()
         if (tab != null && page != null) {
-            tabs.update(
+            if (tab.private) tab.url = url
+            else tabs.update(
                 tab,
-                url = if (Address.isWeb(page.url)) page.url else tab.url,
+                url = url,
                 title = pageTitle.ifBlank { tab.title },
                 state = page.state(),
             )
@@ -376,7 +421,9 @@ internal class BrowserActivity : Activity(), Plugins.Host {
             if (tab == null) frame.showError(reason, "回首页" to ::showHome)
             else frame.showError(reason, "重试" to ::reload, "回首页" to ::showHome)
         }
-        page.session.promptDelegate = Prompts(this)
+        page.session.promptDelegate = Prompts(this, results)
+        // 长按选中文字后的菜单里也列出别的应用，比如「问腕上AI」
+        page.session.selectionActionDelegate = BasicSelectionActionDelegate(this).apply { enableExternalActions(true) }
         page.open()
         applyLook()
         Engine.whenInstalled {
@@ -396,11 +443,11 @@ internal class BrowserActivity : Activity(), Plugins.Host {
     }
 
     private fun record() {
-        if (!failed && tab != null && Address.isWeb(address)) library.visit(Bookmark(address, pageTitle.ifBlank { Address.host(address) }))
+        if (!failed && tab?.private == false && Address.isWeb(address)) library.visit(Bookmark(address, pageTitle.ifBlank { Address.host(address) }))
     }
 
     private fun showTitle() {
-        frame?.title?.text = pageTitle.ifBlank { Address.host(address) }
+        frame?.title?.text = (if (tab?.private == true) "无痕 · " else "") + pageTitle.ifBlank { Address.host(address) }
         frame?.setProgress(if (loading) progress else null)
     }
 
@@ -420,6 +467,7 @@ internal class BrowserActivity : Activity(), Plugins.Host {
             if (page == null || tab == null) return@list item("回到首页", icon = R.drawable.ic_home) { showHome() }
             if (loading) item("停止加载", icon = R.drawable.ic_close) { clearLayers(); page.session.stop() }
             else item("刷新", icon = R.drawable.ic_refresh) { clearLayers(); reload() }
+            if (tab?.private == true) item("关闭无痕标签页", "登录和记录一起清除", R.drawable.ic_private) { closePrivate() }
             item("标签页", "${tabs.all.size} 个", R.drawable.ic_tab) { push { tabsPage() } }
             if (canGoForward) item("前进", icon = R.drawable.ic_arrow_forward) { clearLayers(); page.session.goForward() }
             item(if (library.isFavorite(address)) "取消收藏" else "收藏", icon = R.drawable.ic_star) {
@@ -429,19 +477,25 @@ internal class BrowserActivity : Activity(), Plugins.Host {
             item("搜索或输入网址", icon = R.drawable.ic_search) { askAddress(address, newTab = false) }
             item("复制网址", icon = R.drawable.ic_content_copy) { copy(address) }
             if (Address.isPublic(address)) item("用手机接着看", "手机扫码打开", R.drawable.ic_qr_code) { push { phonePage(address) } }
-            item(if (library.fitCorners) "网页放宽一点" else "完整显示四个角", if (library.fitCorners) null else "角落里的按钮点不到时用", R.drawable.ic_fit_screen) {
-                library.fitCorners = !library.fitCorners
-                frame?.fits = library.fitCorners
-                clearLayers()
+            askAi(address, pageTitle)?.let { ask -> item("问腕上AI", "总结或者解释这个网页", R.drawable.ic_ai) { startActivity(ask) } }
+            item("网页范围", if (library.fitCorners) "完整显示四个角" else "宽一点", R.drawable.ic_fit_screen) {
+                choose("网页范围", listOf(false to "宽一点", true to "完整显示四个角"), library.fitCorners, "角落里的按钮点不到时，选「完整显示四个角」") {
+                    library.fitCorners = it
+                    frame?.fits = it
+                    clearLayers()
+                }
             }
             item("页内查找", icon = R.drawable.ic_find_in_page) { askText("要找的文字", "", "查找", ::find) }
             item("保存离线网页", icon = R.drawable.ic_download_for_offline) { clearLayers(); saveOffline() }
-            item("网页字号", fontLabel(), R.drawable.ic_format_size) { nextFont(); refresh() }
-            item(if (desktop) "换回手机版网页" else "看电脑版网页", icon = R.drawable.ic_desktop_windows) {
-                desktop = !desktop
-                page.setDesktop(desktop)
-                clearLayers()
-                reload()
+            item("网页字号", fontLabel(), R.drawable.ic_format_size) { chooseFont() }
+            item("网页版本", if (desktop) "电脑版" else "手机版", R.drawable.ic_desktop_windows) {
+                choose("网页版本", listOf(false to "手机版", true to "电脑版"), desktop) {
+                    clearLayers()
+                    if (it == desktop) return@choose
+                    desktop = it
+                    page.setDesktop(it)
+                    reload()
+                }
             }
             item("插件", icon = R.drawable.ic_extension) { openPlugins() }
             item("设置", icon = R.drawable.ic_settings) { push { settingsPage() } }
@@ -470,11 +524,37 @@ internal class BrowserActivity : Activity(), Plugins.Host {
 
     internal fun fontLabel() = FONTS.minBy { kotlin.math.abs(it.first - library.fontScale) }.second
 
-    internal fun nextFont() {
-        val next = FONTS.indexOfFirst { it.second == fontLabel() } + 1
-        library.fontScale = FONTS[next % FONTS.size].first
+    internal fun chooseFont() = choose("网页字号", FONTS, FONTS.first { it.second == fontLabel() }.first) {
+        library.fontScale = it
         applyLook()
     }
+
+    /** 选一项，选完回到上一页。设置都这样改，点一下就切换的话容易误触 */
+    internal fun <T> choose(title: String, options: List<Pair<T, String>>, current: T, note: String? = null, onPick: (T) -> Unit) = push {
+        list(title) {
+            note?.let(::note)
+            options.forEach { (value, label) ->
+                val on = value == current
+                item(label, if (on) "正在使用" else null, if (on) R.drawable.ic_check else 0, if (on) RoundList.Style.ACCENT else RoundList.Style.PLAIN) {
+                    // 选了原来的就什么都不改
+                    onPick(value)
+                    back()
+                }
+            }
+        }
+    }
+
+    internal fun closePrivate() {
+        clearLayers()
+        closePage()
+        showHome()
+        toast("无痕标签页已关闭")
+    }
+
+    /** 把网址交给腕上AI，没装或者版本太旧时返回 null */
+    private fun askAi(url: String, title: String): Intent? = Intent(Intent.ACTION_SEND).setType("text/plain").setPackage("com.wristai")
+        .putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, url)
+        .takeIf { Address.isPublic(url) && it.resolveActivity(packageManager) != null }
 
     private fun saveOffline() {
         val page = page ?: return
@@ -523,7 +603,12 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         list(if (link != null) "链接" else "图片") {
             if (link != null && Address.isWeb(link)) {
                 note(link.take(120))
-                item("在新标签页打开", icon = R.drawable.ic_tab) { openInTab(link) }
+                // 无痕网页里的链接留在无痕里
+                if (tab?.private == true) item("打开链接", icon = R.drawable.ic_private) { clearLayers(); page?.navigate(link) }
+                else {
+                    item("在新标签页打开", icon = R.drawable.ic_tab) { openInTab(link) }
+                    item("无痕打开", icon = R.drawable.ic_private) { openPrivate(link) }
+                }
                 item("收藏链接", icon = R.drawable.ic_star) {
                     if (!library.isFavorite(link)) library.toggleFavorite(Bookmark(link, Address.host(link)))
                     clearLayers()
@@ -554,8 +639,14 @@ internal class BrowserActivity : Activity(), Plugins.Host {
     }
 
     private fun download(response: WebResponse) {
-        toast("开始下载，在首页的「下载内容」里看进度")
-        Downloads.start(this, response) { name, error -> toast(if (error == null) "已下载：$name" else "下载失败：$error") }
+        toast("开始下载，可以离开浏览器。在首页的「下载内容」里看进度")
+        // 不允许通知也照样下载，只是看不到进度
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(NOTIFY) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(NOTIFY), 1)
+        val app = applicationContext
+        Downloads.start(this, response) { name, error ->
+            val text = if (error == null) "已下载：$name" else "$name 下载失败：$error"
+            if (Plugins.host === this) toast(text) else DownloadService.announce(app, text)
+        }
     }
 
     // ---- 插件 ----
@@ -576,7 +667,7 @@ internal class BrowserActivity : Activity(), Plugins.Host {
 
     override fun openPopup(plugin: WebExtension): GeckoSession {
         val session = GeckoSession()
-        session.promptDelegate = Prompts(this)
+        session.promptDelegate = Prompts(this, results)
         session.open(Engine.start(this))
         val view = GeckoView(this).apply {
             coverUntilFirstPaint(Color.BLACK)
@@ -683,6 +774,7 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         if (tab == null) closePage()
         val build = { Pager(this, homePages(), homeIndex, { homeIndex = it }, ::finish) }
         add(Layer(build, build(), home = true))
+        remindUpdate()
     }
 
     /** 换到首页的另一页，在首页时才用 */
@@ -710,11 +802,12 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         push { view }
     }
 
-    internal fun askAddress(initial: String, newTab: Boolean) {
+    internal fun askAddress(initial: String, newTab: Boolean, private: Boolean = false) {
         val favorites = library.favorites
         val history = library.history
         fun go(url: String) {
             val page = page
+            if (private || !newTab && tab?.private == true && page?.closed != false) return openPrivate(url)
             // 网页没开起来过的话，换网址也要重新开
             if (newTab || page == null || page.closed || !page.session.isOpen) return openInTab(url)
             clearLayers()
@@ -723,7 +816,7 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         }
         ask(
             InputPage(
-                this, "搜索或输入网址", initial, "打开", address = true, onCancel = ::back,
+                this, if (private) "无痕搜索或输入网址" else "搜索或输入网址", initial, "打开", address = true, onVoice = ::listen, onCancel = ::back,
                 suggest = { text ->
                     Address.suggest(text, favorites, history).forEach { page ->
                         val icon = if (page in favorites) R.drawable.ic_star else R.drawable.ic_history
@@ -735,7 +828,12 @@ internal class BrowserActivity : Activity(), Plugins.Host {
     }
 
     private fun askText(title: String, initial: String, action: String, onDone: (String) -> Unit) =
-        ask(InputPage(this, title, initial, action, onCancel = ::back, onDone = onDone))
+        ask(InputPage(this, title, initial, action, onVoice = ::listen, onCancel = ::back, onDone = onDone))
+
+    private fun listen(input: InputPage) {
+        val voice = Voice.find(this) ?: return toast("要先装上腕上AI 0.7 以上，在它的「设置 → 语音」里选好识别服务")
+        if (!results.start(voice) { input.insert(Voice.text(it)) }) toast("语音输入打不开")
+    }
 
     private fun ask(page: InputPage) = push { page }
 
@@ -778,6 +876,7 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         val disk: ExecutorService = Executors.newSingleThreadExecutor()
         const val TAB = "tab"
         const val PENDING = "pending"
+        const val NOTIFY = "android.permission.POST_NOTIFICATIONS"
         const val APK = "application/vnd.android.package-archive"
         val FONTS = listOf(1f to "标准", 1.25f to "大", 1.5f to "特大", 0.85f to "小")
     }

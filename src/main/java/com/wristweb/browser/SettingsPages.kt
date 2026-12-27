@@ -16,12 +16,26 @@ import java.io.IOException
 internal fun BrowserActivity.settingsPage() = list("设置") {
     item("外观", icon = R.drawable.ic_brush) { push { lookPage() } }
     item("浏览", icon = R.drawable.ic_language) { push { browsingPage() } }
+    item("表冠", icon = R.drawable.ic_speed) { push { crownPage() } }
     item("更新", icon = R.drawable.ic_system_update) { push { updatePage() } }
     item("高级", icon = R.drawable.ic_tune) { push { advancedPage() } }
 }
 
-private fun RoundList.switch(title: String, on: Boolean, icon: Int, detail: String = "", onChange: (Boolean) -> Unit) =
-    item(title, (if (on) "已开启" else "已关闭") + if (detail.isEmpty()) "" else " · $detail", icon) { onChange(!on) }
+/** 开关也要进去选，免得滚动时碰到就改了 */
+private fun RoundList.switch(browser: BrowserActivity, title: String, on: Boolean, icon: Int, detail: String? = null, onChange: (Boolean) -> Unit) =
+    item(title, if (on) "已开启" else "已关闭", icon) {
+        browser.choose(title, listOf(true to "开启", false to "关闭"), on, detail) { if (it != on) onChange(it) }
+    }
+
+private fun BrowserActivity.crownPage() = list("表冠") {
+    item("滚动速度", Crown.SPEEDS.first { it.first == Crown.speed }.second, R.drawable.ic_speed) {
+        choose("滚动速度", Crown.SPEEDS, Crown.speed) { Crown.choose(this@crownPage, speed = it) }
+    }
+    item("滚动方向", if (Crown.reversed) "相反" else "标准", R.drawable.ic_swap_vert) {
+        choose("滚动方向", listOf(false to "标准", true to "相反"), Crown.reversed) { Crown.choose(this@crownPage, reversed = it) }
+    }
+    note("网页和列表都按这里的设置滚动")
+}
 
 private fun BrowserActivity.lookPage() = list("外观") {
     item("主题颜色", Colors.theme.name, R.drawable.ic_palette) {
@@ -34,8 +48,8 @@ private fun BrowserActivity.lookPage() = list("外观") {
             }
         }
     }
-    item("网页字号", fontLabel(), R.drawable.ic_format_size) { nextFont(); refresh() }
-    switch("网页用深色", library.dark, R.drawable.ic_dark_mode, "要网站支持") { library.dark = it; applyLook(); refresh() }
+    item("网页字号", fontLabel(), R.drawable.ic_format_size) { chooseFont() }
+    switch(this@lookPage, "网页用深色", library.dark, R.drawable.ic_dark_mode, "网站自己支持深色才有效果") { library.dark = it; applyLook() }
 }
 
 private fun BrowserActivity.browsingPage() = list("浏览") {
@@ -49,13 +63,13 @@ private fun BrowserActivity.browsingPage() = list("浏览") {
             }
         }
     }
-    switch("拦截跟踪和部分广告", library.blockTrackers, R.drawable.ic_shield) { library.blockTrackers = it; reopen(); refresh() }
-    switch("总是用电脑版网页", library.desktop, R.drawable.ic_desktop_windows) { library.desktop = it; reopen(); refresh() }
+    switch(this@browsingPage, "拦截跟踪和部分广告", library.blockTrackers, R.drawable.ic_shield) { library.blockTrackers = it; reopen() }
+    switch(this@browsingPage, "总是用电脑版网页", library.desktop, R.drawable.ic_desktop_windows) { library.desktop = it; reopen() }
     note("完整的广告拦截可以在「插件管理」里装 uBlock Origin")
 }
 
 private fun BrowserActivity.advancedPage() = list("高级") {
-    switch("运行网页脚本", library.javascript, R.drawable.ic_javascript, "很多网页需要") { library.javascript = it; reopen(); refresh() }
+    switch(this@advancedPage, "运行网页脚本", library.javascript, R.drawable.ic_javascript, "很多网页关掉以后打不开") { library.javascript = it; reopen() }
     item("清除浏览数据", "历史、标签页、登录和缓存", R.drawable.ic_cleaning_services) {
         confirm("清除浏览数据？", "网站都会退出登录。收藏、离线网页和下载的文件会保留", "清除", then = { clearEverything() }) {}
     }
@@ -109,9 +123,12 @@ private fun BrowserActivity.clearEverything() {
 
 // ---- 更新 ----
 
-private var release: Result<Updater.Release>? = null
+internal var release: Result<Updater.Release>? = null
 
-private fun BrowserActivity.updatePage(): RoundList {
+/** 已经查到的新版，没有或者没查过是 null */
+internal fun BrowserActivity.newRelease() = release?.getOrNull()?.takeIf { it.code > Updater.version(this).first }
+
+internal fun BrowserActivity.updatePage(): RoundList {
     val (code, name) = Updater.version(this)
     val found = release?.getOrNull()
     val progress = Updater.progress
@@ -145,6 +162,7 @@ private fun BrowserActivity.updatePage(): RoundList {
                 if (found.notes.isNotBlank()) note(found.notes)
             }
         }
+        switch(this@updatePage, "有新版时提示", library.remindUpdate, R.drawable.ic_history, "每天最多查一次，在首页提示") { library.remindUpdate = it }
     }
     // 只改进度那一行，下完了才重画
     if (progress != null) page.everySecond {

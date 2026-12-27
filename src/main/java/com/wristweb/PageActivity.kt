@@ -2,6 +2,7 @@ package com.wristweb
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.KeyEvent
@@ -23,6 +24,7 @@ class PageActivity : Activity() {
     private var pageTitle = ""
     private var menu: RoundList? = null
     private var font = 0
+    private val results = Results(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,6 +42,7 @@ class PageActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         Colors.load(this)
+        Crown.load(this)
         root = FrameLayout(this)
         frame = WebFrame(this)
         frame.title.setOnClickListener { showMenu() }
@@ -73,7 +76,7 @@ class PageActivity : Activity() {
             canGoBack = it
             showButtons()
         }
-        page.session.promptDelegate = Prompts(this)
+        page.session.promptDelegate = Prompts(this, results)
         page.open()
         Engine.whenInstalled { if (!page.closed) frame.web.setSession(page.session) }
     }
@@ -94,24 +97,39 @@ class PageActivity : Activity() {
         if (page != null && page.loaded && page.session.isOpen) page.session.reload() else request?.let(::open)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) = results.deliver(requestCode, resultCode, data)
+
     /** 登录、填表时常要用的几样，不用离开这一页 */
-    private fun showMenu() {
-        if (menu != null) return
-        val list = RoundList(this, ::closeMenu)
-        list.title("网页")
-        list.item("重新加载", icon = R.drawable.ic_refresh) { closeMenu(); retry() }
-        list.item(if (frame.fits) "网页放宽一点" else "完整显示四个角", if (frame.fits) null else "角落里的按钮点不到时用", R.drawable.ic_fit_screen) {
-            frame.fits = !frame.fits
-            closeMenu()
+    private fun showMenu() = openMenu("网页") {
+        item("重新加载", icon = R.drawable.ic_refresh) { closeMenu(); retry() }
+        item("网页范围", if (frame.fits) "完整显示四个角" else "宽一点", R.drawable.ic_fit_screen) {
+            choose("网页范围", listOf(false to "宽一点", true to "完整显示四个角"), frame.fits) { frame.fits = it }
         }
-        list.item("网页字号", FONTS[font].second, R.drawable.ic_format_size) {
-            font = (font + 1) % FONTS.size
-            Engine.setFontScale(FONTS[font].first)
-            closeMenu()
+        item("网页字号", FONTS[font].second, R.drawable.ic_format_size) {
+            choose("网页字号", FONTS.mapIndexed { i, (_, label) -> i to label }, font) {
+                font = it
+                Engine.setFontScale(FONTS[it].first)
+            }
         }
-        list.item("回到网页", icon = R.drawable.ic_close, onClick = ::closeMenu)
-        menu = list
-        root.addView(list)
+        item("回到网页", icon = R.drawable.ic_close, onClick = ::closeMenu)
+    }
+
+    private fun openMenu(title: String, fill: RoundList.() -> Unit) {
+        closeMenu()
+        menu = RoundList(this, ::closeMenu).apply {
+            title(title)
+            fill()
+        }.also(root::addView)
+    }
+
+    private fun <T> choose(title: String, options: List<Pair<T, String>>, current: T, onPick: (T) -> Unit) = openMenu(title) {
+        options.forEach { (value, label) ->
+            item(label, style = if (value == current) RoundList.Style.ACCENT else RoundList.Style.PLAIN) {
+                onPick(value)
+                closeMenu()
+            }
+        }
     }
 
     private fun closeMenu() {

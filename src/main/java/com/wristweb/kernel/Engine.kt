@@ -126,6 +126,10 @@ internal object Engine {
     fun fetch(context: Context, url: String, referrer: String) =
         GeckoWebExecutor(start(context)).fetch(WebRequest.Builder(url).referrer(referrer).build())
 
+    /** 接着下载断掉的文件，带上从哪里开始 */
+    fun fetch(context: Context, url: String, headers: Map<String, String>) =
+        GeckoWebExecutor(start(context)).fetch(WebRequest.Builder(url).apply { headers.forEach { (name, value) -> header(name, value) } }.build())
+
     /**
      * 清掉这份数据里的 Cookie、缓存和网站存储。[onDone] 的参数是出错原因，成功时为 null。
      * 清除命令本身没有回执，所以紧跟着问一个有答复的问题：内核按顺序处理，答复了就说明已经执行到清除。

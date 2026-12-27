@@ -9,12 +9,17 @@ import android.provider.Settings
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.wristweb.Lifetime
+import com.wristweb.kernel.Engine
 import com.wristweb.kernel.main
 import org.mozilla.geckoview.WebResponse
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.URLDecoder
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** 网页里下载的文件，放在应用自己的下载目录 */
@@ -58,23 +63,13 @@ internal object Downloads {
         val job = Job(name, total)
         running += job
         Lifetime.hold(job)
+        DownloadService.start(app)
         response.setReadTimeoutMillis(30_000)
         thread(name = "download") {
             val part = File(unfinished(folder(app)), name)
             val error = runCatching {
-                body.use { input ->
-                    part.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buffer)
-                            if (job.cancelled) throw IOException("已取消")
-                            if (n < 0) break
-                            output.write(buffer, 0, n)
-                            job.done += n
-                        }
-                    }
-                }
-                if (total > 0 && job.done < total) throw IOException("网络断了")
+                val validator = validator(response.uri, response.headers, total)
+                receive(job, part, body, resume = validator?.let { tag -> { from -> resume(app, response.uri, tag, from) } })
                 if (!part.renameTo(File(folder(app), name))) throw IOException("存不下来")
             }.exceptionOrNull()
             if (error != null) part.delete()
@@ -85,6 +80,90 @@ internal object Downloads {
             }
         }
     }
+
+    /**
+     * 写到 [part]。中途断了就用 [resume] 从断开的地方接着要，接不上时抛出最初的原因。
+     * 连着几次都没有进展才放弃。
+     */
+    fun receive(job: Job, part: File, first: InputStream, pause: Long = 2000, resume: ((from: Long) -> InputStream)?) {
+        var input = first
+        var failures = 0
+        part.outputStream().use { output ->
+            while (true) {
+                val before = job.done
+                val error = try {
+                    input.use { copy(job, it, output) }
+                    if (job.total <= 0 || job.done >= job.total) return
+                    IOException("网络断了")
+                } catch (e: IOException) {
+                    e
+                }
+                if (job.cancelled || resume == null || job.done >= job.total) throw error
+                if (job.done > before) failures = 0
+                // 重新连接也可能失败，和断开一样算
+                while (true) {
+                    if (++failures > RETRIES) throw error
+                    Thread.sleep(pause * failures)
+                    if (job.cancelled) throw IOException("已取消")
+                    input = try {
+                        resume(job.done)
+                    } catch (e: Changed) {
+                        throw e
+                    } catch (e: IOException) {
+                        continue
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private fun copy(job: Job, input: InputStream, output: OutputStream) {
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (job.cancelled) throw IOException("已取消")
+            if (n < 0) return
+            output.write(buffer, 0, n)
+            job.done += n
+        }
+    }
+
+    /** 服务器上的文件变了，或者它不支持接着下，再试也没有用 */
+    class Changed : IOException("网络断了，这个网站不支持接着下载")
+
+    /** 能接着下的文件的版本标识。没有的话接上去的可能是另一个版本，宁可不接 */
+    fun validator(url: String, headers: Map<String, String>, total: Long): String? {
+        if (total <= 0 || !url.startsWith("http", true) || header(headers, "accept-ranges")?.trim()?.equals("bytes", true) != true) return null
+        return header(headers, "etag")?.takeUnless { it.startsWith("W/") } ?: header(headers, "last-modified")
+    }
+
+    private fun resume(context: Context, url: String, validator: String, from: Long): InputStream {
+        val reply = CompletableFuture<WebResponse>()
+        main.post {
+            runCatching {
+                Engine.fetch(context, url, mapOf("Range" to "bytes=$from-", "If-Range" to validator, "Accept-Encoding" to "identity"))
+                    .accept({ if (it == null) reply.completeExceptionally(IOException("没有答复")) else reply.complete(it) }, { reply.completeExceptionally(IOException(it)) })
+            }.onFailure { reply.completeExceptionally(IOException(it)) }
+        }
+        val response = try {
+            reply.get(40, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            reply.thenAccept { it.body?.close() }
+            throw IOException(e)
+        }
+        val body = response.body
+        if (response.statusCode != 206 || body == null || Updater.rangeStart(header(response.headers, "content-range")) != from) {
+            body?.close()
+            // 服务器暂时出错可以再试
+            if (response.statusCode >= 500) throw IOException("服务器返回 ${response.statusCode}")
+            throw Changed()
+        }
+        response.setReadTimeoutMillis(30_000)
+        return body
+    }
+
+    private const val RETRIES = 5
 
     private fun header(headers: Map<String, String>, name: String) = headers.entries.find { it.key.equals(name, true) }?.value
 

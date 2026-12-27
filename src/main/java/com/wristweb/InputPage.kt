@@ -40,6 +40,8 @@ internal class InputPage(
     message: String? = null,
     /** 文字变了以后，在下面补上候选项 */
     private val suggest: (RoundList.(text: String) -> Unit)? = null,
+    /** 不为空时有「语音输入」，说完用 [insert] 填进来 */
+    onVoice: ((InputPage) -> Unit)? = null,
     private val onCancel: () -> Unit,
     private val onDone: (String) -> Unit,
 ) : FrameLayout(context), Scrollable {
@@ -83,6 +85,7 @@ internal class InputPage(
             },
         )
         list.item(if (address) "粘贴并打开" else "粘贴", icon = R.drawable.ic_content_paste, onClick = ::paste)
+        if (onVoice != null) list.item("语音输入", icon = R.drawable.ic_mic) { hideKeyboard(); onVoice(this) }
         list.item("用自带的英文键盘", icon = R.drawable.ic_keyboard, onClick = ::openKeyboard)
         fixed = list.count
         input.addTextChangedListener(object : TextWatcher {
@@ -119,6 +122,13 @@ internal class InputPage(
         if (text.isEmpty()) return Toast.makeText(context, "剪贴板是空的", Toast.LENGTH_SHORT).show()
         if (address) input.setText(text) else input.text.replace(input.selectionStart.coerceAtLeast(0), input.selectionEnd.coerceAtLeast(0), text)
         if (address) submit()
+    }
+
+    /** 换成说的话，不直接提交：识别可能有错 */
+    fun insert(text: String) {
+        if (text.isEmpty()) return
+        input.setText(text)
+        input.setSelection(input.length())
     }
 
     private fun openKeyboard() {

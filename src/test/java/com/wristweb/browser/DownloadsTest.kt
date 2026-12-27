@@ -1,12 +1,19 @@
 package com.wristweb.browser
 
+import com.wristweb.Uploads
+import com.wristweb.Voice
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 
 class DownloadsTest {
     @get:Rule
@@ -60,4 +67,88 @@ class DownloadsTest {
 
     @Test
     fun searchEngines() = assertEquals("https://m.baidu.com/s?word=a+b", Address.of("a b", Address.ENGINES[1]))
+
+    private class Flaky(private val data: ByteArray, private val breakAt: Int) : InputStream() {
+        private var at = 0
+        override fun read(): Int {
+            if (at == breakAt) throw IOException("断了")
+            return if (at < data.size) data[at++].toInt() and 0xff else -1
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (at == breakAt) throw IOException("断了")
+            val n = minOf(len, (if (breakAt < 0) data.size else minOf(breakAt, data.size)) - at)
+            if (n <= 0) return -1
+            data.copyInto(b, off, at, at + n)
+            at += n
+            return n
+        }
+    }
+
+    @Test
+    fun brokenDownloadContinuesWhereItStopped() {
+        val data = ByteArray(200_000) { (it * 7).toByte() }
+        val part = File(folder.root, "a")
+        val asked = mutableListOf<Long>()
+        Downloads.receive(Downloads.Job("a", data.size.toLong()), part, Flaky(data, 70_000), pause = 0) { from ->
+            asked += from
+            // 第一次重连失败，第二次又断一次
+            when (asked.size) {
+                1 -> throw IOException("连不上")
+                2 -> Flaky(data.copyOfRange(from.toInt(), data.size), 50_000)
+                else -> Flaky(data.copyOfRange(from.toInt(), data.size), -1)
+            }
+        }
+        assertArrayEquals(data, part.readBytes())
+        assertEquals(listOf(70_000L, 70_000L, 120_000L), asked)
+    }
+
+    @Test
+    fun stopsWhenItCannotContinue() {
+        val data = ByteArray(1000)
+        fun job() = Downloads.Job("a", 1000)
+        val part = File(folder.root, "a")
+        assertThrows(IOException::class.java) { Downloads.receive(job(), part, Flaky(data, 500), pause = 0, resume = null) }
+        var tries = 0
+        assertThrows(Downloads.Changed::class.java) { Downloads.receive(job(), part, Flaky(data, 500), pause = 0) { tries++; throw Downloads.Changed() } }
+        assertEquals(1, tries)
+        assertThrows(IOException::class.java) { Downloads.receive(job(), part, Flaky(data, 500), pause = 0) { tries++; throw IOException() } }
+        assertEquals(6, tries)
+        // 用户取消了就不再重连
+        val cancelled = job().apply { this.cancelled = true }
+        assertThrows(IOException::class.java) { Downloads.receive(cancelled, part, Flaky(data, 500), pause = 0) { tries++; throw IOException() } }
+        assertEquals(6, tries)
+    }
+
+    @Test
+    fun onlyContinuesTheSameFile() {
+        val ok = mapOf("Accept-Ranges" to "bytes", "ETag" to "\"x\"")
+        assertEquals("\"x\"", Downloads.validator("https://a.com/x", ok, 10))
+        assertEquals("Mon", Downloads.validator("https://a.com/x", mapOf("accept-ranges" to "bytes", "etag" to "W/\"x\"", "last-modified" to "Mon"), 10))
+        assertNull(Downloads.validator("https://a.com/x", ok - "ETag", 10))
+        assertNull(Downloads.validator("https://a.com/x", ok - "Accept-Ranges", 10))
+        assertNull(Downloads.validator("https://a.com/x", ok, -1))
+        assertNull(Downloads.validator("blob:https://a.com/x", ok, 10))
+    }
+
+    @Test
+    fun uploadTypes() {
+        assertTrue(Uploads.accepts(emptyList(), "a.zip", "application/zip"))
+        assertTrue(Uploads.accepts(listOf("image/*"), "a.png", "image/png"))
+        assertTrue(Uploads.accepts(listOf("application/pdf", ".EPUB"), "a.epub", "application/epub+zip"))
+        assertFalse(Uploads.accepts(listOf("image/*", ".pdf"), "a.txt", "text/plain"))
+        assertEquals("b_.txt", Uploads.safeName("../a/b?.txt"))
+        assertEquals("file", Uploads.safeName(".."))
+    }
+
+    @Test
+    fun voiceResultWithoutPunctuation() = assertEquals("今天天气", Voice.clean(" 今天天气。"))
+
+    @Test
+    fun checksForUpdatesOncePerDay() {
+        val day = 86_400_000L
+        assertTrue(Updater.dueForCheck(0, 9 * day))
+        assertFalse(Updater.dueForCheck(9 * day, 9 * day + 5))
+        assertTrue(Updater.dueForCheck(10 * day, 9 * day))
+    }
 }

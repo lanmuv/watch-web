@@ -35,6 +35,16 @@ internal class Library(context: Context) {
     /** 网页收进圆里，见 WebFrame.fits */
     var fitCorners by Switch(false)
 
+    /** 有新版时提示 */
+    var remindUpdate by Switch(true)
+    /** 上次自动检查更新的时间，和已经提示过的版本 */
+    var updateChecked: Long
+        get() = store.getLong("updateChecked", 0)
+        set(value) = store.edit().putLong("updateChecked", value).apply()
+    var updateSeen: Long
+        get() = store.getLong("updateSeen", 0)
+        set(value) = store.edit().putLong("updateSeen", value).apply()
+
     val options get() = ViewOptions(desktop, blockTrackers, javascript)
 
     private inner class Switch(private val default: Boolean) {
@@ -75,8 +85,8 @@ internal class Library(context: Context) {
 
 internal fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 
-/** 一个标签页。手表内存小，只有正在看的那个真的开着，其余只留 [state]，切回来时恢复 */
-internal data class Tab(val id: Long, var url: String, var title: String, var state: String? = null)
+/** 一个标签页。手表内存小，只有正在看的那个真的开着，其余只留 [state]，切回来时恢复。[private] 的不放进 [Tabs]，关掉就没了 */
+internal data class Tab(val id: Long, var url: String, var title: String, var state: String? = null, val private: Boolean = false)
 
 /**
  * 所有标签页，最近看过的在前，最多 [MAX] 个。改动先记在内存里，[save] 时有变化才写文件。

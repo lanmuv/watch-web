@@ -27,6 +27,9 @@ internal enum class Profile(val contextId: String?, val guarded: Boolean = false
      */
     GUARDED_RENDER("render", guarded = true),
     GUARDED_VIEW("view", guarded = true),
+
+    /** 浏览器的无痕标签页。和受限网页走同一条路，所以也只能访问公网，插件也管不到 */
+    PRIVATE("private", guarded = true),
 }
 
 /** 要打开的网页。[html]、[cookies]、[cookieDomain]、[clearCookies] 只对 [Profile.SCRIPTED] 有效 */
@@ -85,7 +88,7 @@ internal class Page(context: Context, private val source: PageSource, private va
 
     /** 扩展凭它把请求和换内容对应到这个网页 */
     private val token = UUID.randomUUID().toString()
-    private val onRefused = { url: String -> if (url == navigating) onError?.invoke(BLOCKED) }
+    private val onRefused = { url: String -> if (url == navigating) onError?.invoke(blocked(source.profile)) }
     /** 正在前往的网址 */
     private var navigating = ""
 
@@ -236,7 +239,7 @@ internal class Page(context: Context, private val source: PageSource, private va
     private fun load() = when (source.profile) {
         Profile.SCRIPTED -> loadScripted()
         Profile.BROWSER -> loadBrowser()
-        Profile.GUARDED_RENDER, Profile.GUARDED_VIEW -> loadGuarded()
+        Profile.GUARDED_RENDER, Profile.GUARDED_VIEW, Profile.PRIVATE -> loadGuarded()
     }
 
     /** 改去别的网址 */
@@ -398,11 +401,14 @@ internal class Page(context: Context, private val source: PageSource, private va
         /** 图片多的网页要下载和缩小很久 */
         private const val SNAPSHOT_TIMEOUT = 180_000L
         private const val BLOCKED = "不允许访问内网地址"
+        private const val BLOCKED_PRIVATE = "无痕标签页不能访问内网地址，请用普通标签页打开"
 
         private val SCHEMES = listOf("http:", "https:", "data:", "about:", "blob:", "javascript:")
 
+        private fun blocked(profile: Profile) = if (profile == Profile.PRIVATE) BLOCKED_PRIVATE else BLOCKED
+
         private fun describe(uri: String?, error: WebRequestError, profile: Profile) = when {
-            profile.guarded && PublicProxy.shared.wasBlocked(uri) -> BLOCKED
+            profile.guarded && PublicProxy.shared.wasBlocked(uri) -> blocked(profile)
             error.category == WebRequestError.ERROR_CATEGORY_NETWORK -> "网络不通（${error.code}）"
             error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> "网站证书有问题（${error.code}）"
             error.category == WebRequestError.ERROR_CATEGORY_URI -> "网址无效（${error.code}）"
