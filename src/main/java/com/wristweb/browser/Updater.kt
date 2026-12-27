@@ -14,9 +14,14 @@ import java.net.URL
 import java.security.MessageDigest
 import kotlin.concurrent.thread
 
-/** 更新浏览器自己。安装包约 90 MB，断了接着下；系统安装时会核对签名和现在的一样 */
+/** 更新浏览器自己。先从 GitHub Release 取，取不到再用对象存储（流量有限，只作备用），两边是同一个文件。安装包约 90 MB，断了接着下；系统安装时会核对签名和现在的一样 */
 internal object Updater {
-    private const val BASE = "https://mumu.cn-nb2.rains3.com/wristweb/"
+    private const val GITHUB = "https://github.com/lanmuv/watch-web/releases"
+    private const val BACKUP = "https://mumu.cn-nb2.rains3.com/wristweb/"
+
+    fun manifestUrls() = listOf("$GITHUB/latest/download/web.json", BACKUP + "web.json")
+
+    fun apkUrls(release: Release) = listOf("$GITHUB/download/v${release.name}/${release.apk}", BACKUP + release.apk)
 
     class Release(val code: Long, val name: String, val notes: String, val apk: String, val sha256: String, val size: Long)
 
@@ -48,7 +53,10 @@ internal object Updater {
     }
 
     fun check(onResult: (Result<Release>) -> Unit) = background(onResult) {
-        connect(BASE + "web.json").run { inputStream.use { it.reader().readText() } }.let { parse(it, Build.SUPPORTED_ABIS.toList()) }
+        firstWorking(manifestUrls()) { url ->
+            // 内容不对（比如网络登录页）也换下一个
+            parse(connect(url).inputStream.use { it.reader().readText() }, Build.SUPPORTED_ABIS.toList())
+        }
     }
 
     fun download(context: Context, release: Release, onResult: (Result<File>) -> Unit) {
@@ -63,7 +71,11 @@ internal object Updater {
         background<File>({ progress = null; Lifetime.release(app, this); onResult(it) }) {
             if (file.exists() && digest(file) == release.sha256) return@background file
             shortage(release.size, part.length(), folder.usableSpace)?.let { throw IOException(it) }
-            fetchAll(part, release.size, { progress = Progress(it, release.size) }) { from -> open(BASE + release.apk, from) }
+            val urls = apkUrls(release)
+            firstWorking(urls) { url ->
+                // 后面还有备用地址时早一点放弃
+                fetchAll(part, release.size, { progress = Progress(it, release.size) }, tries = if (url == urls.last()) 4 else 3) { from -> open(url, from) }
+            }
             if (digest(part) != release.sha256) {
                 part.delete()
                 throw IOException("安装包校验不对，已删除，请重新下载")
@@ -71,6 +83,12 @@ internal object Updater {
             if (!part.renameTo(file)) throw IOException("存不下来")
             file
         }
+    }
+
+    /** 依次试每个地址，返回第一个成功的结果；都不行时抛出最后一个错误 */
+    fun <T> firstWorking(urls: List<String>, block: (String) -> T): T {
+        for (url in urls.dropLast(1)) runCatching { block(url) }.onSuccess { return it }
+        return block(urls.last())
     }
 
     /** 空间不够时的说明，够用返回 null。安装时系统还要复制一份并解开，所以要留出几倍的地方 */
@@ -89,7 +107,7 @@ internal object Updater {
      * 下载到 [part] 有 [size] 那么长，已有的部分不重复下。
      * 断开、提前结束、给错位置都接着试；连着几次没有明显进展就放弃，下好的部分留着。
      */
-    fun fetchAll(part: File, size: Long, onProgress: (Long) -> Unit, pause: Long = 2000, open: (from: Long) -> Piece) {
+    fun fetchAll(part: File, size: Long, onProgress: (Long) -> Unit, pause: Long = 2000, tries: Int = 4, open: (from: Long) -> Piece) {
         var failures = 0
         // 服务器不支持续传时每次都从头给，只有超过以前的最长长度才算进展
         var best = part.length()
@@ -104,7 +122,7 @@ internal object Updater {
             if (length >= size) return
             failures = if (length - best >= MIN_PROGRESS) 0 else failures + 1
             best = maxOf(best, length)
-            if (failures >= 4) throw error
+            if (failures >= tries) throw error
             Thread.sleep(pause)
         }
     }

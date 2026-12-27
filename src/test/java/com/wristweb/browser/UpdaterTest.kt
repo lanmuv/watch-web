@@ -69,6 +69,40 @@ class UpdaterTest {
         assertFalse(part.exists())
     }
 
+    /** GitHub 下到一半连不上了：换备用地址，从断开的地方接着下 */
+    @Test
+    fun continuesFromBackup() {
+        val starts = mutableListOf<Int>()
+        Updater.firstWorking(listOf("github", "backup")) { url ->
+            fetch { from ->
+                when {
+                    url == "backup" -> piece(from, data.size).also { starts += from }
+                    from == 0 -> piece(0, 200_000)
+                    else -> throw IOException("连不上")
+                }
+            }
+        }
+        assertArrayEquals(data, part.readBytes())
+        assertEquals(listOf(200_000), starts)
+    }
+
+    /** GitHub 正常时不能去碰备用地址，两个都不行时说最后一个的原因 */
+    @Test
+    fun backupIsOnlyForFailures() {
+        val tried = mutableListOf<String>()
+        assertEquals(1, Updater.firstWorking(listOf("a", "b")) { tried += it; 1 })
+        assertEquals(listOf("a"), tried)
+        val error = assertThrows(IOException::class.java) { Updater.firstWorking(listOf("a", "b")) { throw IOException(it) } }
+        assertEquals("b", error.message)
+    }
+
+    @Test
+    fun githubComesFirst() {
+        val release = Updater.parse(manifest("ab".repeat(32), 100), listOf("arm64-v8a"))
+        assertEquals("https://github.com/lanmuv/watch-web/releases/download/v1.3/a.apk", Updater.apkUrls(release)[0])
+        assertEquals("https://github.com/lanmuv/watch-web/releases/latest/download/web.json", Updater.manifestUrls()[0])
+    }
+
     private fun manifest(sha256: String, size: Long) =
         """{"versionCode":4,"versionName":"1.3","files":{"arm64-v8a":{"apk":"a.apk","sha256":"$sha256","size":$size}}}"""
 

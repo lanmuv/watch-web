@@ -1,6 +1,6 @@
 #!/bin/sh
-# 开发机上执行：把构建服务器上的安装包和 web.json 发布到对象存储。
-# 用法：scripts/release.sh "更新说明"    先用 scripts/sign.sh 签名
+# 开发机上执行：把构建服务器上的安装包和 web.json 发布到对象存储，再发到 GitHub Release。
+# 用法：scripts/release.sh "更新说明" [GitHub 上的说明.md]    先用 scripts/sign.sh 签名
 set -e
 cd "$(dirname "$0")/.."
 VC=$(grep '^versionCode=' web.properties | cut -d= -f2)
@@ -36,3 +36,4 @@ rclone copyto /tmp/watch-web.json "$DEST/web.json"
 cat /tmp/watch-web.json
 S
 )'"
+scripts/github-release.sh "${2:-}"

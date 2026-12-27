@@ -11,7 +11,7 @@
 - 离线网页：连同样式和图片存成一份 HTML，打开时不联网也不运行脚本。
 - 下载内容、页内查找、电脑版网页、长按链接和图片、六种搜索引擎、五种主题颜色。
 - 插件：可以装 Firefox 附加组件（uBlock Origin、Dark Reader、沉浸式翻译等），能打开插件的小窗口。
-- 在 设置 → 更新 里更新自己，断了可以接着下。
+- 在 设置 → 更新 里更新自己，默认从 GitHub 下载，连不上时自动换备用地址；断了可以接着下。
 
 已知限制：离开浏览器太久，进行中的下载可能中断，要重新下载；保存离线网页要等它读完才能离开；太大的图片、视频和网页字体不会保存；插件比较占内存，建议只装一两个。
 
@@ -64,7 +64,7 @@ Gecko 的扩展接口看不到 `contextId`，所以受限网页靠隐私模式�
 ```sh
 scripts/sign.sh                  # 把当前提交的 arm64、arm32 包取到服务器；不是 main 的包在这里签名
 scripts/sign.sh X86              # 模拟器用的包（Gecko 144，Mozilla 之后不再提供 x86）
-scripts/release.sh "更新说明"    # 发布到对象存储，浏览器自己和两个应用都从 web.json 读取更新
+scripts/release.sh "更新说明"    # 发布到对象存储（备用）和 GitHub Release；浏览器自己和两个应用从 web.json 读取更新，优先用 GitHub 的
 node --test src/test/bridge/bridge.test.mjs   # 内置扩展的测试，也可以在本机跑
 ```
 
@@ -72,7 +72,7 @@ node --test src/test/bridge/bridge.test.mjs   # 内置扩展的测试，也可�
 
 1. 改版本号，更新这份 README。
 2. 推到别的分支，等 GitHub 打好包；用 `scripts/sign.sh X86` 取包，在模拟器上过一遍下面的清单；再用 arm32 包测内网拦截，它的 Gecko 版本比 x86 的新。
-3. 合并到 `main` 并推送，等它打好包，运行 `scripts/sign.sh` 和 `scripts/release.sh`，再把同样的两个安装包传到 GitHub Release。
+3. 合并到 `main` 并推送，等它打好包，运行 `scripts/sign.sh` 和 `scripts/release.sh`。GitHub 那一步失败时单独重跑 `scripts/github-release.sh`。
 
 改动 `kernel/`、`assets/bridge/` 或升级 GeckoView 后要重测：
 
