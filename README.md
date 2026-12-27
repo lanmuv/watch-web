@@ -59,10 +59,10 @@ Gecko 的扩展接口看不到 `contextId`，所以受限网页靠隐私模式�
 
 在自己的电脑上运行 `./gradlew assembleArm64Release` 即可，没有正式密钥时用 debug 签名。这样的包能当浏览器用，但腕上阅读和腕上AI 会因为签名不同而不认；要一起改的话，把各处的证书指纹换成自己的。
 
-推送到 GitHub 后，[Actions](https://github.com/lanmuv/watch-web/actions) 会跑测试并打出三种架构的安装包。这些包**没有签名**，装不上；作者把它们取回来，在自己的服务器上签名（`~/bsh` 是登录服务器执行命令的包装），密钥不离开服务器：
+推送到 GitHub 后，[Actions](https://github.com/lanmuv/watch-web/actions) 会跑测试并打出三种架构的安装包。`main` 分支的包还会签名，产物 `signed-*` 能直接安装；签名密钥放在只有 `main` 能用的 `release` 环境里，其他分支和 PR 的包没有签名，装不上。发布和测试用下面的脚本，依赖作者自己的服务器（`~/bsh` 是登录服务器执行命令的包装）：
 
 ```sh
-scripts/sign.sh                  # 取回当前提交的 arm64、arm32 包并签名
+scripts/sign.sh                  # 把当前提交的 arm64、arm32 包取到服务器；不是 main 的包在这里签名
 scripts/sign.sh X86              # 模拟器用的包（Gecko 144，Mozilla 之后不再提供 x86）
 scripts/release.sh "更新说明"    # 发布到对象存储，浏览器自己和两个应用都从 web.json 读取更新
 node --test src/test/bridge/bridge.test.mjs   # 内置扩展的测试，也可以在本机跑
@@ -71,8 +71,8 @@ node --test src/test/bridge/bridge.test.mjs   # 内置扩展的测试，也可�
 版本号在 `web.properties`。发布的顺序：
 
 1. 改版本号，更新这份 README。
-2. 推送，等 GitHub 打好包；签好 x86 包，在模拟器上过一遍下面的清单；再用 arm32 包测内网拦截，它的 Gecko 版本比 x86 的新。
-3. 运行 `scripts/sign.sh` 和 `scripts/release.sh`，再把同样的两个安装包传到 GitHub Release。
+2. 推到别的分支，等 GitHub 打好包；用 `scripts/sign.sh X86` 取包，在模拟器上过一遍下面的清单；再用 arm32 包测内网拦截，它的 Gecko 版本比 x86 的新。
+3. 合并到 `main` 并推送，等它打好包，运行 `scripts/sign.sh` 和 `scripts/release.sh`，再把同样的两个安装包传到 GitHub Release。
 
 改动 `kernel/`、`assets/bridge/` 或升级 GeckoView 后要重测：
 
