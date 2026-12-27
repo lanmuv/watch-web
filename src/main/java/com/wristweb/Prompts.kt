@@ -74,7 +74,9 @@ internal class Prompts(private val activity: Activity, private val results: Resu
         types.filter { '/' in it }.takeIf { it.size > 1 }?.let { system.putExtra(Intent.EXTRA_MIME_TYPES, it.toTypedArray()) }
         val files = Downloads.files(activity).filter { Uploads.accepts(types, it.name, Downloads.mime(it)) }
         return showList(prompt, "选择要上传的文件") { answer ->
-            if (results != null && system.resolveActivity(activity.packageManager) != null) {
+            // 有些手表放了一个只会退出的空壳顶替文件管理器
+            val target = system.resolveActivity(activity.packageManager)
+            if (results != null && target != null && !target.packageName.endsWith(".frameworkpackagestubs")) {
                 item("从手表里选", "照片和其他文件", R.drawable.ic_folder, RoundList.Style.BUTTON) {
                     val opened = results.start(system) { data ->
                         val picked = Uploads.uris(data)
