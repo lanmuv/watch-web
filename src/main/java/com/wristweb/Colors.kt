@@ -13,6 +13,8 @@ internal object Colors {
         Theme("薄荷", 0xFF9BD9B8.toInt(), 0xFF0B3321.toInt(), 0xFF2C5A45.toInt()),
         Theme("樱粉", 0xFFF4B3C8.toInt(), 0xFF431424.toInt(), 0xFF6E3C4E.toInt()),
         Theme("天蓝", 0xFF9CCBF5.toInt(), 0xFF06304F.toInt(), 0xFF2C5475.toInt()),
+        // 和腕上阅读的蓝色强调色一样
+        Theme("晴蓝", 0xFF8AB8FF.toInt(), 0xFF0A2550.toInt(), 0xFF2B4C86.toInt()),
     )
     const val SURFACE = 0xFF25242B.toInt()
     const val DIM = 0xFFA3A2AD.toInt()
