@@ -95,5 +95,13 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden|density|fontScale|locale"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <!-- 同上，但是弹窗，下面的页面还看得见 -->
+        <activity
+            android:name=".SheetActivity"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden|density|fontScale|locale"
+            android:exported="false"
+            android:theme="@style/SheetTheme"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

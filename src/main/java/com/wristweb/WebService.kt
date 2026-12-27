@@ -33,6 +33,8 @@ internal class PageRequest(
     val title: String,
     /** 点「完成」时要不要网页源码 */
     val needBody: Boolean,
+    /** 弹窗，不占满屏幕 */
+    val sheet: Boolean,
     private val replyTo: Messenger,
 ) {
     /** 打开 [PageActivity] 时凭它找到这个请求 */
@@ -115,6 +117,7 @@ internal class PageRequest(
                 overrideRegex = data.rule(Protocol.OVERRIDE_REGEX, "跳转"),
                 title = data.getString(Protocol.TITLE).orEmpty(),
                 needBody = data.getBoolean(Protocol.NEED_BODY, true),
+                sheet = data.getBoolean(Protocol.SHEET),
                 replyTo = replyTo,
             )
         }
@@ -156,7 +159,7 @@ class WebService : Service() {
             opening += request
             Engine.start(this)
             // 页面不对外导出，只能用这个一次性的 PendingIntent 打开
-            val intent = Intent(this, PageActivity::class.java).putExtra(Protocol.TOKEN, request.token)
+            val intent = Intent(this, if (request.sheet) SheetActivity::class.java else PageActivity::class.java).putExtra(Protocol.TOKEN, request.token)
             val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
             val page = PendingIntent.getActivity(this, ++opened, intent, flags)
             request.send(Protocol.READY) { putParcelable(Protocol.PAGE, page) }

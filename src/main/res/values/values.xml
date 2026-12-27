@@ -6,4 +6,11 @@
         <!-- 网页里常要左右拖动，不能让系统的右滑把页面关掉 -->
         <item name="android:windowSwipeToDismiss">false</item>
     </style>
+    <!-- 弹窗：变暗由对方的页面做，这里再暗一次会闪 -->
+    <style name="SheetTheme" parent="WebTheme">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowIsFloating">false</item>
+    </style>
 </resources>

@@ -41,6 +41,8 @@ internal object Protocol {
     const val SOURCE_REGEX = "sourceRegex"
     const val OVERRIDE_REGEX = "overrideRegex"
     const val TITLE = "title"
+    /** 从底部弹出，盖住对方页面的一部分，像对话框一样；不填是整屏打开。只看不交回结果 */
+    const val SHEET = "sheet"
     const val BODY = "body"
     const val ERROR = "error"
     const val REDIRECTED = "redirected"

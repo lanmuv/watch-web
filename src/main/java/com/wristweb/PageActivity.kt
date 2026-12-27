@@ -14,7 +14,9 @@ import com.wristweb.kernel.Engine
 import com.wristweb.kernel.Page
 
 /** 替别的应用显示网页。点「完成」把当前网页的源码和 Cookie 交回去 */
-class PageActivity : Activity() {
+open class PageActivity : Activity() {
+
+    protected open val sheet = false
 
     private var page: Page? = null
     private var request: PageRequest? = null
@@ -44,14 +46,20 @@ class PageActivity : Activity() {
         Colors.load(this)
         Crown.load(this)
         root = FrameLayout(this)
-        frame = WebFrame(this)
+        frame = WebFrame(this, sheet)
         frame.title.setOnClickListener { showMenu() }
         root.addView(frame)
+        onFrame(root, frame)
         setContentView(root)
         pageTitle = request.title
         showTitle()
         open(request)
     }
+
+    /** 摆好网页画面。弹窗在这里留出上面的空，并接管拖动 */
+    internal open fun onFrame(root: FrameLayout, frame: WebFrame) = Unit
+
+    internal open fun onFullScreen(on: Boolean) = frame.setFullScreen(on)
 
     private fun open(request: PageRequest) {
         page?.close()
@@ -71,7 +79,7 @@ class PageActivity : Activity() {
         page.onProgress = frame::setProgress
         page.onShown = frame::onPageShown
         page.onError = { frame.showError(it, "重试" to ::retry, "关闭" to ::finish) }
-        page.onFullScreen = frame::setFullScreen
+        page.onFullScreen = ::onFullScreen
         page.onBackState = {
             canGoBack = it
             showButtons()
@@ -88,7 +96,8 @@ class PageActivity : Activity() {
 
     private fun showButtons() = frame.setButtons(
         WebFrame.BarButton(if (canGoBack) "返回" else "关闭", Colors.SURFACE, Color.WHITE) { onBackPressed() },
-        WebFrame.BarButton("完成", Colors.accent, Colors.onAccent, onClick = ::complete),
+        if (sheet) WebFrame.BarButton("更多", Colors.SURFACE, Color.WHITE, onClick = ::showMenu)
+        else WebFrame.BarButton("完成", Colors.accent, Colors.onAccent, onClick = ::complete),
     )
 
     /** 还没开始加载、窗口已经没了的要重新开一个；其余刷新就行，登录到一半的状态还在 */

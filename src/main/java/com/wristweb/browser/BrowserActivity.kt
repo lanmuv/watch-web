@@ -423,7 +423,7 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         }
         page.session.promptDelegate = Prompts(this, results)
         // 长按选中文字后的菜单里也列出别的应用，比如「问腕上AI」
-        page.session.selectionActionDelegate = BasicSelectionActionDelegate(this).apply { enableExternalActions(true) }
+        page.session.selectionActionDelegate = Selecting().apply { enableExternalActions(true) }
         page.open()
         applyLook()
         Engine.whenInstalled {
@@ -432,6 +432,13 @@ internal class BrowserActivity : Activity(), Plugins.Host {
             Plugins.setCurrent(page.session, true)
         }
         showTitle()
+    }
+
+    /** 长按链接时内核也会顺手选中文字，这时要的是链接菜单，选字的菜单不能再浮在上面 */
+    private inner class Selecting : BasicSelectionActionDelegate(this) {
+        override fun onShowActionRequest(session: GeckoSession, selection: GeckoSession.SelectionActionDelegate.Selection) {
+            if (layers.isEmpty()) super.onShowActionRequest(session, selection) else selection.unselect()
+        }
     }
 
     private fun pageButtons(frame: WebFrame) {
@@ -599,7 +606,12 @@ internal class BrowserActivity : Activity(), Plugins.Host {
         showTitle()
     }
 
-    private fun linkMenu(link: String?, image: String?) = push {
+    private fun linkMenu(link: String?, image: String?) {
+        (page?.session?.selectionActionDelegate as? Selecting)?.clearSelection()
+        push { linkPage(link, image) }
+    }
+
+    private fun linkPage(link: String?, image: String?) =
         list(if (link != null) "链接" else "图片") {
             if (link != null && Address.isWeb(link)) {
                 note(link.take(120))
@@ -624,7 +636,6 @@ internal class BrowserActivity : Activity(), Plugins.Host {
                 )
             }
         }
-    }
 
     /** 网页可以自己发起下载，要先问用户 */
     private fun askDownload(response: WebResponse) {

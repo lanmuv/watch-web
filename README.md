@@ -35,7 +35,7 @@
 - `assets/bridge/`：内置扩展。`page.js` 在网页里执行脚本；`background.js` 按上面的分类处理请求。改了任何一个都要加大 `manifest.json` 里的版本号，否则升级安装后仍在用旧脚本。
 - `SCRIPTED` 的网页可能同时开着几个（显示着一个，后台又渲染一个），各有一个编号：第一次请求用请求头带给扩展，扩展据此认出标签页，换内容、嗅探、拦截跳转只对那一个标签生效。请求头在发出前去掉。
 - `WebFrame`、`RoundList`、`InputPage`、`Prompts`：圆屏上的网页画面、列表、输入页和网页弹窗，浏览器和 `PageActivity` 共用。
-- `WebService`、`PageActivity`、`Protocol`、`Client`：给别的应用用的服务。
+- `WebService`、`PageActivity`、`SheetActivity`、`Protocol`、`Client`：给别的应用用的服务。
 - `browser/`：浏览器界面，只用到 `kernel/` 和 `WebFrame`。`BrowserActivity` 底下是网页，上面盖着一层层的列表页，各页的内容在 `Home.kt` 和 `SettingsPages.kt`。
 
 插件对所有普通网页生效，所以 `Plugins` 只在浏览器打开时启用它们，离开就停用，不影响腕上阅读读网页；受限网页在隐私模式里，插件没有权限。
@@ -52,8 +52,10 @@
 
 1.5（versionCode 6）起，受限网页也能直接给源码：`OPEN` 时 `url` 留空、`html` 放源码，用来显示腕上AI 做的网页。它和受限网址用同一套限制：隐私模式，只能连公网，没有 localStorage。
 
+同样从 1.5 起，`OPEN` 时 `sheet` 为 true 就从底部弹出（`SheetActivity`），盖住对方页面的一部分，用来显示腕上阅读的段评。只看不交回结果，所以没有「完成」。上面空出的高度和底色要和腕上阅读等待时的占位一致。旧版浏览器不认识这一项，照旧整屏打开。
+
 - 服务谁都能绑定，但每条消息都按 `Message.sendingUid` 核对包名和签名证书，名单在 `Client.kt`，对不上的直接丢弃。
-- 显示网页的 `PageActivity` 不导出，只能用服务发回的一次性 PendingIntent 打开。
+- 显示网页的 `PageActivity`、`SheetActivity` 不导出，只能用服务发回的一次性 PendingIntent 打开。
 - 调用方按证书指纹核对内核，所以签名密钥不能换。
 
 ## 内网拦截

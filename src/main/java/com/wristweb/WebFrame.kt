@@ -20,14 +20,16 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.ScreenLength
 
-/** 圆屏上的网页画面：网页放在圆里能完整看到的矩形区域，上面是标题，下面是按钮 */
+/** 圆屏上的网页画面：网页放在圆里能完整看到的矩形区域，上面是标题，下面是按钮。[sheet] 是弹窗，上面只有一道把手 */
 @SuppressLint("ViewConstructor")
-internal class WebFrame(context: Context) : FrameLayout(context) {
+internal class WebFrame(context: Context, private val sheet: Boolean = false) : FrameLayout(context) {
 
     private val screen = resources.displayMetrics
     private val bar = (screen.heightPixels * BAR).toInt()
+    private val head = if (sheet) context.dp(HANDLE) else bar
+    private val base = if (sheet) SHEET else Color.BLACK
 
-    val web = GeckoView(context).apply { coverUntilFirstPaint(Color.BLACK) }
+    val web = GeckoView(context).apply { coverUntilFirstPaint(base) }
     private val message = TextView(context).apply {
         textSize = 13f
         gravity = Gravity.CENTER
@@ -38,7 +40,7 @@ internal class WebFrame(context: Context) : FrameLayout(context) {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         setPadding(context.dp(12), 0, context.dp(12), 0)
-        setBackgroundColor(Color.BLACK)
+        setBackgroundColor(base)
         addView(message, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(10) })
         addView(actions)
     }
@@ -64,19 +66,20 @@ internal class WebFrame(context: Context) : FrameLayout(context) {
     private var fullScreen = false
 
     init {
-        setBackgroundColor(Color.BLACK)
+        if (sheet) background = sheetBackground(context) else setBackgroundColor(Color.BLACK)
         addView(web)
         addView(cover)
         place()
-        addView(title, LayoutParams((screen.widthPixels * 0.5f).toInt(), bar, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        if (sheet) addView(handle(context), LayoutParams(context.dp(32), context.dp(4), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = context.dp(HANDLE - 4) / 2 })
+        else addView(title, LayoutParams((screen.widthPixels * 0.5f).toInt(), bar, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         addView(buttons, LayoutParams(-1, bar, Gravity.BOTTOM))
-        addView(arc, LayoutParams(-1, bar))
+        if (!sheet) addView(arc, LayoutParams(-1, bar))
         showOpening()
     }
 
     private fun place() {
         val side = (screen.widthPixels * if (fits) BAR else (1 - Engine.VIEW_WIDTH) / 2).toInt()
-        val inside = LayoutParams(-1, -1).apply { setMargins(side, bar, side, bar) }
+        val inside = LayoutParams(-1, -1).apply { setMargins(side, head, side, bar) }
         web.layoutParams = if (fullScreen) LayoutParams(-1, -1) else inside
         cover.layoutParams = LayoutParams(inside)
     }
@@ -153,6 +156,9 @@ internal class WebFrame(context: Context) : FrameLayout(context) {
     private companion object {
         /** 上下各留出的高度比例 */
         const val BAR = 0.15f
+
+        /** 弹窗把手那一条的高度 */
+        const val HANDLE = 16
     }
 }
 
@@ -190,6 +196,19 @@ private class ProgressArc(context: Context) : View(context) {
         /** 再长就会压到网页的上角 */
         const val DEGREES = 76f
     }
+}
+
+/** 弹窗的底色，和腕上阅读里等待时的占位一样，换过来时看不出接缝 */
+internal const val SHEET = 0xFF1C1B20.toInt()
+
+internal fun sheetBackground(context: Context) = GradientDrawable().apply {
+    val r = context.dp(20).toFloat()
+    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+    setColor(SHEET)
+}
+
+private fun handle(context: Context) = View(context).apply {
+    background = GradientDrawable().apply { cornerRadius = context.dp(2).toFloat(); setColor(0xFF5C5B66.toInt()) }
 }
 
 internal fun Context.dp(value: Int) = (value * resources.displayMetrics.density).toInt()
