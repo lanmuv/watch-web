@@ -3,6 +3,7 @@ package com.wristweb.browser
 import android.widget.TextView
 import android.widget.Toast
 import com.wristweb.Colors
+import com.wristweb.Crown
 import com.wristweb.R
 import com.wristweb.RoundList
 import com.wristweb.kernel.Engine
